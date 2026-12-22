@@ -1,0 +1,171 @@
+[package]
+name = "xmrsplayer"
+version = "0.15.0"
+edition = "2021"
+# Tracks xmrs's own MSRV — the player has no newer requirement of its own.
+rust-version = "1.88"
+description = "Safe, no_std SoundTracker music player — plays MOD/XM/S3M/IT/DW with cycle-accurate SID and OPL/AdLib FM synthesis."
+authors = ["Sebastien Bechet"]
+documentation = "https://docs.rs/xmrsplayer"
+repository = "https://codeberg.org/sbechet/xmrsplayer"
+
+readme = "README.md"
+license = "MIT"
+# Internal design/RE notes under `src/` are kept in-tree but excluded from the
+# published tarball (`README.md` sits at the crate root, so it still ships).
+exclude = [
+    "src/**/*.md",
+    # Integration tests + their ~1.3 MB of fixtures (corpus/pcm/sid_oracle) run
+    # from the repo, never by downstream consumers — don't bloat the tarball.
+    "tests/",
+    # Python dev helper — has no place in a published Rust crate.
+    "examples/regdiff.py",
+]
+
+keywords = ["soundtracker", "chiptune", "sid", "tracker", "music"]
+categories = ["multimedia::audio", "embedded", "no-std"]
+
+# The default feature set is already the full player (std + every importer +
+# both chip synths); `demo` only adds the CLI binary's deps, which document
+# nothing. Pinned anyway so a later default change does not silently shrink
+# what docs.rs shows.
+[package.metadata.docs.rs]
+features = ["std", "import", "synth_opl", "synth_sid"]
+
+[dependencies]
+# `xmrs` is pulled in without default features; the `std` feature (on by
+# default here) re-enables it below.
+xmrs = { version = "0.15.0", path = "../xmrs", default-features = false }
+# `clap` defaults drop the `suggestions` feature (`-Did you mean
+# --foo?` typo correction) — it pulls in `strsim` for fuzzy
+# string match and costs ~12 KB in the final binary while
+# rarely helping a tracker-player user. Everything else is kept
+# (`color`, `error-context`, …) for readable help output.
+clap = { version = "4.5", optional = true, default-features = false, features = ["std", "help", "usage", "error-context", "color", "cargo", "derive"] }
+# `console`'s default features pull in `unicode-width` for
+# `measure_text_width` / `truncate_str` / `pad_str` — we only use
+# `Term::read_key` for the interactive keyboard and emit plain
+# ANSI codes for `clear_screen()`, so we can drop both
+# `unicode-width` and `ansi-parsing` (input-side ANSI parsing,
+# also unused).
+console = { version = "0.16", optional = true, default-features = false, features = ["std"] }
+# `cpal` exposes no `default` feature group; the desktop ALSA /
+# CoreAudio / WASAPI backend is wired in unconditionally. The
+# optional features (`asio`, `jack`, `audioworklet`, …) target
+# specific platforms and stay off by design.
+cpal = { version = "0.17", optional = true }
+# `hound` ships no feature flags — the default WAV reader/writer
+# is the only configuration available.
+hound = { version = "3.5", optional = true }
+
+[features]
+# `std`, `import` and both chip synthesisers are on by default: the
+# common case is a desktop/server build that wants the standard library,
+# every format importer, and full FM + SID playback. `synth_opl` /
+# `synth_sid` are listed explicitly so a build that drops `import`
+# (`default-features = false, features = ["std", "synth_opl", "synth_sid"]`)
+# still plays chip instruments — synthesis is not tied to import. Users
+# targeting `no_std` or a smaller binary opt out and pick what they need.
+default = ["std", "import", "synth_opl", "synth_sid"]
+
+# Enable the standard library. Forwarded to `xmrs`. The crate
+# compiles fully `no_std` without any extra math backend — the
+# entire gain / pitch / LFO / filter chain is integer Q-format,
+# and the importers no longer need `log2` / `sin` / `cos`.
+#
+# `xmrs/float-helpers` is still propagated so that downstream
+# editors / GUIs can call `EnvValue::to_f32()` & co. on the
+# desktop side; embedded users keep `default-features = false`
+# to skip it.
+std = ["xmrs/std", "xmrs/float-helpers"]
+
+# `demo` gates the interactive player binary (`cpal_player.rs`) and the
+# DAW-layer inspector example. It is a convenience feature that also
+# turns on `std` and all importers so `--no-default-features --features
+# demo` still builds.
+# To install the player binary: `cargo install xmrsplayer --features demo`.
+demo = ["std", "import", "clap", "console", "cpal", "hound"]
+
+# ---- Chip synthesis (propagate to xmrs; independent of any importer) ----
+# The player's FM / SID *playback* paths (`voices.rs`, `channel/opl.rs`,
+# `channel/sid.rs`, the OPL/SID tick code) are gated on these, NOT on
+# `import_*` — a build can play a SID or OPL instrument without shipping a
+# parser. Mirrors xmrs's own split; see `xmrs/src/core/FORMAT_RFC.md` §5.2.
+synth_opl = ["xmrs/synth_opl"]
+synth_sid = ["xmrs/synth_sid"]
+
+# ---- Historical-format importers (propagate to xmrs) ----
+# `import` is an umbrella for all importers. Downstreams that want
+# a smaller binary can disable it and pick only the formats they
+# need, e.g. `features = ["std", "import_xm"]`.
+#
+# Each per-format importer pulls the synthesiser it targets — an S3M can
+# carry OPL instruments, a SID module SID voices — so that enabling an
+# importer never silently drops the playback of what it can import. This
+# mirrors xmrs's `import_s3m = ["synth_opl"]`: the arrow points importer →
+# synth, never the reverse.
+import = [
+    "xmrs/import",
+    "import_mod",
+    "import_xm",
+    "import_s3m",
+    "import_it",
+    "import_sid",
+    "import_dw",
+]
+import_mod = ["xmrs/import_mod"]
+import_xm  = ["xmrs/import_xm"]
+import_s3m = ["xmrs/import_s3m", "synth_opl"]
+import_it  = ["xmrs/import_it"]
+import_sid = ["xmrs/import_sid", "synth_sid"]
+import_dw  = ["xmrs/import_dw"]
+
+[lib]
+name = "xmrsplayer"
+path = "src/lib.rs"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[dev-dependencies]
+# The same `xmrs`, plus the bundled `.sid` images. The oracle gates and the SID
+# examples name tunes (`get_sid_lightforce()`) rather than reading files, so
+# they need the payload — but only they do: with resolver v2 a dev-dependency
+# feature does not reach a plain `cargo build`, so the shipped player binary
+# stays free of third-party music. See `xmrs`'s `sid_songs` feature.
+xmrs = { path = "../xmrs", features = ["sid_songs"] }
+# Serde round-trip harness for the DAW-generalization compatibility
+# contract (DAW_GENERALIZATION_RFC §0.3). Test-only; the library itself
+# stays serde-format-agnostic.
+serde_json = "1.0"
+# Decompresses the gzip-packed SID-oracle fixtures (tests/fixtures_sid_oracle/
+# *.csv.gz) for the `sid_oracle_fidelity_golden` gate. Test-only.
+flate2 = "1.0"
+
+[[bin]]
+name = "xmrsplayer"
+path = "src/bin/cpal_player.rs"
+required-features = ["demo"]
+
+# arp_bug needs no explicit [[example]] block: it sits at the default path and
+# pulls no feature-gated deps, so auto-discovery handles it (pure-computation,
+# uses only core/std).
+
+# Read-only DAW-layer dump for chasing import-time regressions. Needs `std`
+# (reads a file off disk) + `import` (`Module::load` autodetection); it touches
+# none of the `demo`-only deps (cpal/hound/clap/console), so don't over-gate it
+# to `demo`. (`xmrs/import` doesn't even build without `std`.)
+[[example]]
+name = "inspect_mod"
+path = "examples/inspect_mod.rs"
+required-features = ["std", "import"]
+
+# DW Tier-2 fidelity: player-side per-tick trace in the Paula-oracle CSV
+# schema, for diffing against xmrs/.../dw/oracle/*.csv → BASELINE.md.
+[[example]]
+name = "dw_oracle_trace"
+path = "examples/dw_oracle_trace.rs"
+required-features = ["std", "import_dw"]

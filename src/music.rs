@@ -20,6 +20,9 @@
 
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "sound")]
+pub mod deck;
+
 pub const SR: u32 = 44_100;
 const SRF: f32 = SR as f32;
 
@@ -50,11 +53,13 @@ pub struct Ctrl {
     /// semitones: each sector sits in its own key
     pub key: i32,
     pub muted: bool,
+    /// the sector's song (an index into `songs::SONGS`)
+    pub song: Option<u16>,
 }
 
 /// The theme, two bars of sixteenths: (step, MIDI pitch, length in steps).
 /// It ends on the echo of its own opening: kaiku.
-const THEME: [(u32, i32, u32); 11] = [
+pub(crate) const THEME: [(u32, i32, u32); 11] = [
     (0, 69, 3),
     (4, 72, 2),
     (6, 76, 2),
@@ -69,8 +74,8 @@ const THEME: [(u32, i32, u32); 11] = [
 ];
 
 /// Four bars of chords. Bright: Am F C G. Dark: Am F Dm Em.
-const BRIGHT: [[i32; 3]; 4] = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
-const DARK: [[i32; 3]; 4] = [[57, 60, 64], [53, 57, 60], [50, 53, 57], [52, 55, 59]];
+pub(crate) const BRIGHT: [[i32; 3]; 4] = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
+pub(crate) const DARK: [[i32; 3]; 4] = [[57, 60, 64], [53, 57, 60], [50, 53, 57], [52, 55, 59]];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Wave {
@@ -160,6 +165,9 @@ pub struct Band {
     /// samples and sixteenths spent in the current mood (the riser, the drones)
     mood_age: f32,
     mood_step: u64,
+    /// the sector's song and the notes borrowed from it
+    #[cfg(feature = "sound")]
+    live: Option<deck::Live>,
 }
 
 impl Band {
@@ -185,7 +193,33 @@ impl Band {
             at: 0,
             mood_age: 0.0,
             mood_step: 0,
+            #[cfg(feature = "sound")]
+            live: None,
         }
+    }
+
+    /// Plays the sectors' songs, and takes the effects the game hands it.
+    #[cfg(feature = "sound")]
+    pub fn with_songs(mut self, shared: Arc<deck::Shared>) -> Band {
+        self.live = Some(deck::Live::new(shared));
+        self
+    }
+
+    /// A song is playing under the sector.
+    fn song_on(&self) -> bool {
+        #[cfg(feature = "sound")]
+        return self.live.as_ref().is_some_and(|l| l.playing());
+        #[cfg(not(feature = "sound"))]
+        false
+    }
+
+    /// The key to play in: the song's own while one plays.
+    fn key(&self) -> i32 {
+        #[cfg(feature = "sound")]
+        if let Some(d) = self.live.as_ref().and_then(|l| l.deck.as_ref()).filter(|_| self.song_on()) {
+            return d.m.key as i32;
+        }
+        self.want.key
     }
 
     fn rand(&mut self) -> f32 {
@@ -198,6 +232,10 @@ impl Band {
     /// A sixteenth's length in samples: the tempo eases from 104 to 84 bpm
     /// as the music darkens.
     fn step_len(&self) -> f32 {
+        #[cfg(feature = "sound")]
+        if let Some(d) = self.live.as_ref().and_then(|l| l.deck.as_ref()).filter(|_| self.song_on()) {
+            return (d.row_len * d.m.rows.max(1) as u32) as f32;
+        }
         let bpm = 104.0 - 20.0 * self.dark;
         SRF * 60.0 / bpm / 4.0
     }
@@ -226,7 +264,8 @@ impl Band {
         let s = (self.step % 16) as u32;
         let bar = (self.step / 16 % 4) as usize;
         let d = self.dark;
-        let key = self.want.key;
+        let key = self.key();
+        let song = self.song_on();
         let chords = if d > 0.5 { DARK } else { BRIGHT };
         let chord = chords[bar].map(|n| (n + key) as f32);
         let mood = self.want.mood;
@@ -235,6 +274,7 @@ impl Band {
 
         // the pad: long chords, more of them the darker it gets
         let pad = match mood {
+            _ if song => 0.0,
             Mood::Crawl | Mood::Over => 0.0,
             Mood::Map | Mood::Home | Mood::Cockpit => 0.5,
             _ => d,
@@ -248,7 +288,7 @@ impl Band {
         }
 
         // the bass: plucked eighths in chiptune, one long note a bar in the dark
-        if matches!(mood, Mood::Flight | Mood::Gates | Mood::Map | Mood::Home) {
+        if matches!(mood, Mood::Flight | Mood::Gates | Mood::Map | Mood::Home) && !song {
             let root = chord[0] - 12.0;
             if d < 0.5 && s.is_multiple_of(2) && mood != Mood::Map {
                 let wave = if d < 0.25 { Wave::Square } else { Wave::Tri };
@@ -259,7 +299,7 @@ impl Band {
         }
 
         // the arpeggio: the chiptune voice, fading out as the music darkens
-        if matches!(mood, Mood::Flight | Mood::Map) && d < 0.85 {
+        if matches!(mood, Mood::Flight | Mood::Map) && d < 0.85 && !song {
             let n = chord[(s as usize) % 3] + if s % 6 >= 3 { 12.0 } else { 0.0 } + 12.0;
             let vol = 0.07 * (1.0 - d) * if mood == Mood::Map { 0.5 } else { 1.0 };
             self.play(n, Wave::Pulse, vol, 0.002, step_s * 0.4, 0.05, 0.3, 0.0);
@@ -267,6 +307,7 @@ impl Band {
 
         // the war: drums with the fighting, softer and sparser in the dark
         let drums = match mood {
+            _ if song => 0.0,
             Mood::Flight => (0.15 + 0.85 * self.intensity) * (1.0 - 0.65 * d),
             Mood::Gates => 0.35,
             _ => 0.0,
@@ -301,6 +342,13 @@ impl Band {
                     let slip = if self.rand() < broken * 0.5 { [-2.0, -1.0, 1.0, 2.0][(self.rand() * 4.0) as usize % 4] } else { 0.0 };
                     let wobble = if self.want.jam { 0.6 } else { 0.0 };
                     let vol = (0.10 + 0.08 * clarity) * if mood == Mood::Map { 0.6 } else { 1.0 };
+                    // over a song: on its own lead and never off pitch, and only
+                    // over Kaiku's own songs (whose chords it fits)
+                    #[cfg(feature = "sound")]
+                    if let Some(live) = self.live.as_mut().filter(|_| song) {
+                        live.theme(pitch as f32, vol * 2.2, step_s * len as f32 * 0.8, 0.3 + 0.6 * d, 0.6);
+                        return;
+                    }
                     self.play(pitch as f32 + key as f32 + slip, lead_wave, vol, 0.01 + 0.05 * d, step_s * len as f32 * 0.8, 0.3 + 0.6 * d, 0.6, wobble);
                 }
             }
@@ -367,19 +415,53 @@ impl Band {
             let level = if self.want.muted { 0.0 } else { 1.0 };
             self.level += (level - self.level) * 0.05;
             self.poll = 512;
+            #[cfg(feature = "sound")]
+            if let Some(live) = &mut self.live {
+                let plays = matches!(self.want.mood, Mood::Flight | Mood::Gates | Mood::Turn) && !self.want.muted;
+                live.want(self.want.song.filter(|_| plays).map(usize::from));
+                live.take_cues();
+            }
         }
         self.poll -= 1;
         self.mood_age += 1.0;
 
-        self.in_step += 1.0;
+
+        let (mut dry, mut send) = (0.0f32, 0.0f32);
+        // the song keeps the time while it plays; the band's own clock otherwise
+        #[cfg(feature = "sound")]
+        let row = match &mut self.live {
+            Some(live) => {
+                let (x, s, row) = live.sample();
+                dry += x * 0.9;
+                send += s * 0.7;
+                row
+            }
+            None => None,
+        };
+        #[cfg(not(feature = "sound"))]
+        let _row: Option<usize> = None;
+        if self.song_on() {
+            #[cfg(feature = "sound")]
+            if let (Some(row), Some(live)) = (row, &mut self.live) {
+                let rows = live.deck.as_ref().map_or(1, |d| d.m.rows.max(1) as usize);
+                // the song plays as written: the game only adds its kick and snare
+                live.on_row();
+                if row % rows == 0 {
+                    self.step = (row / rows) as u64;
+                    self.mood_step += 1;
+                    self.on_step();
+                }
+            }
+        } else {
+            self.in_step += 1.0;
         if self.in_step >= self.step_len() {
             self.in_step = 0.0;
             self.step += 1;
             self.mood_step += 1;
             self.on_step();
         }
+        }
 
-        let (mut dry, mut send) = (0.0f32, 0.0f32);
         for v in &mut self.voices {
             let x = v.sample();
             dry += x;
@@ -468,7 +550,21 @@ pub fn ctrl_for(game: &crate::game::Game) -> Ctrl {
         dark,
         key: KEYS[(game.sector.number.saturating_sub(1) as usize) % KEYS.len()],
         muted: false,
+        song: song_for(game.seed, game.stats.sectors)}
+}
+
+/// The song for the `n`th sector of a run (from 0), from the run's playlist.
+fn song_for(seed: u64, n: u32) -> Option<u16> {
+    thread_local! {
+        static LIST: std::cell::RefCell<(u64, Vec<usize>)> = const { std::cell::RefCell::new((u64::MAX, Vec::new())) };
     }
+    LIST.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.0 != seed || l.1.is_empty() {
+            *l = (seed, crate::songs::playlist(seed));
+        }
+        l.1.get(n as usize % l.1.len().max(1)).map(|&i| i as u16)
+    })
 }
 
 pub fn shared() -> Arc<Mutex<Ctrl>> {
@@ -511,6 +607,143 @@ mod tests {
         let quiet = rms(&render(Ctrl { mood: Mood::Flight, intensity: 0.0, ..Ctrl::default() }, 4.0));
         let war = rms(&render(Ctrl { mood: Mood::Flight, intensity: 1.0, ..Ctrl::default() }, 4.0));
         assert!(war > quiet, "{war} vs {quiet}");
+    }
+
+    #[test]
+    fn each_sector_has_its_song_and_a_run_opens_with_the_first() {
+        let mut g = crate::game::Game::new(11);
+        let first = ctrl_for(&g).song.map(|i| crate::songs::SONGS[i as usize].file);
+        assert_eq!(first, Some(crate::songs::FIRST));
+        let mut seen = vec![ctrl_for(&g).song];
+        for n in 1..6 {
+            g.stats.sectors = n;
+            seen.push(ctrl_for(&g).song);
+        }
+        let mut uniq = seen.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), seen.len(), "no song twice in a run: {seen:?}");
+    }
+
+    #[cfg(feature = "sound")]
+    fn with_song(file: &str, ctrl: Ctrl) -> (Band, Arc<Mutex<Ctrl>>, Arc<deck::Shared>) {
+        let song = crate::songs::SONGS.iter().position(|s| s.file == file).unwrap() as u16;
+        let shared = Arc::new(Mutex::new(Ctrl { song: Some(song), ..ctrl }));
+        let songs = Arc::new(deck::Shared::default());
+        let mut band = Band::new(shared.clone()).with_songs(songs.clone());
+        band.intensity = ctrl.intensity;
+        band.clarity = ctrl.clarity;
+        band.dark = ctrl.dark;
+        (band, shared, songs)
+    }
+
+    #[cfg(feature = "sound")]
+    #[test]
+    fn a_song_plays_whole_under_flight_and_keeps_time() {
+        let file = "drozerix-cabin-fever.xm";
+        let quiet = Ctrl { mood: Mood::Flight, intensity: 0.0, ..Ctrl::default() };
+        let (mut band, _, _) = with_song(file, quiet);
+        let calm: Vec<f32> = (0..SR as usize * 8).map(|_| band.sample()).collect();
+        assert!(band.song_on(), "the song plays");
+        assert!(band.step > 0 && band.mood_step > 20, "the band keeps the song's time: {}", band.mood_step);
+        let (mut band, _, _) = with_song(file, Ctrl { intensity: 1.0, ..quiet });
+        let war: Vec<f32> = (0..SR as usize * 8).map(|_| band.sample()).collect();
+        let (c, w) = (rms(&calm[SR as usize * 2..]), rms(&war[SR as usize * 2..]));
+        assert!(c > 0.02, "audible without the war: {c}");
+        assert!((w / c - 1.0).abs() < 0.02, "the war leaves the song as written: {w} vs {c}");
+        assert!(war.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+    }
+
+    #[cfg(feature = "sound")]
+    #[test]
+    fn effects_wait_for_the_row_and_sound_on_the_song() {
+        let (mut band, _, songs) = with_song("drozerix-cabin-fever.xm", Ctrl { mood: Mood::Flight, ..Ctrl::default() });
+        for _ in 0..SR as usize {
+            band.sample();
+        }
+        use crate::game::cue::Cue;
+        for cue in [Cue::Kill, Cue::BigKill] {
+            assert!(songs.offer(cue), "{cue:?} is taken by the song's drums");
+        }
+        for cue in [Cue::Key, Cue::Decoded, Cue::Shot] {
+            assert!(!songs.offer(cue), "{cue:?} stays a sound effect: notes could clash with the song");
+        }
+        assert!(!songs.offer(crate::game::cue::Cue::ShieldHit), "a hit to the shield stays a sound effect");
+        let live = band.live.as_ref().unwrap();
+        assert!(live.deck.as_ref().unwrap().lead.is_some() && live.deck.as_ref().unwrap().kick.is_some());
+        for _ in 0..SR as usize / 2 {
+            band.sample();
+        }
+        assert!(songs.cues.lock().unwrap().is_empty(), "the band took them");
+    }
+
+    #[cfg(feature = "sound")]
+    #[test]
+    fn a_song_loops_and_the_map_stops_it() {
+        // Sid Matic is under a minute long
+        let (mut band, shared, _) = with_song("zalza-sid-matic.xm", Ctrl { mood: Mood::Flight, intensity: 1.0, ..Ctrl::default() });
+        for _ in 0..SR as usize * 62 {
+            band.sample();
+        }
+        let later: Vec<f32> = (0..SR as usize * 4).map(|_| band.sample()).collect();
+        assert!(rms(&later) > 0.02, "still playing after its end: {}", rms(&later));
+        shared.lock().unwrap().mood = Mood::Map;
+        for _ in 0..SR as usize * 3 {
+            band.sample();
+        }
+        assert!(!band.song_on(), "the map has its own music");
+    }
+
+    /// Not a check: writes a minute of a song with the game played over it,
+    /// to listen to. `KAIKU_SONG=file.xm cargo test --release song_demo -- --ignored`
+    #[cfg(feature = "sound")]
+    #[test]
+    #[ignore]
+    fn song_demo() {
+        use crate::game::cue::Cue;
+        let file = std::env::var("KAIKU_SONG").unwrap_or("drozerix-cabin-fever.xm".into());
+        let (mut band, shared, songs) = with_song(&file, Ctrl { mood: Mood::Flight, ..Ctrl::default() });
+        let mut out = Vec::new();
+        let sr = SR as usize;
+        for i in 0..sr * 60 {
+            let t = i as f32 / SR as f32;
+            if i % 512 == 0 {
+                let mut c = shared.lock().unwrap();
+                // calm, then the war, then an echo comes in clear and is typed out
+                c.intensity = if (12.0..40.0).contains(&t) { 0.9 } else { 0.0 };
+                c.clarity = if (24.0..36.0).contains(&t) { 0.8 } else { 0.0 };
+            }
+            let tick = |every: f32| i % (every * SR as f32) as usize == 0;
+            if (12.0..40.0).contains(&t) && tick(0.18) {
+                songs.offer(Cue::Shot);
+            }
+            if (12.0..40.0).contains(&t) && tick(0.9) {
+                songs.offer(if (i / sr).is_multiple_of(4) { Cue::BigKill } else { Cue::Kill });
+            }
+            if (30.0..35.0).contains(&t) && tick(0.22) {
+                songs.offer(Cue::Key);
+            }
+            if i == sr * 35 {
+                songs.offer(Cue::Decoded);
+            }
+            out.push(band.sample());
+        }
+        let path = std::env::var("KAIKU_WAV").unwrap_or("kaiku-song-demo.wav".into());
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&(36 + out.len() as u32 * 2).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&[16, 0, 0, 0, 1, 0, 1, 0]);
+        w.extend_from_slice(&SR.to_le_bytes());
+        w.extend_from_slice(&(SR * 2).to_le_bytes());
+        w.extend_from_slice(&[2, 0, 16, 0]);
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(out.len() as u32 * 2).to_le_bytes());
+        for x in out {
+            w.extend_from_slice(&((x * 32767.0) as i16).to_le_bytes());
+        }
+        std::fs::write(&path, w).unwrap();
+        println!("wrote {path}");
     }
 
     /// Not a check: how much of the audio thread the music needs.

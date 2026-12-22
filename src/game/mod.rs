@@ -5,6 +5,7 @@ pub mod cockpit;
 pub mod cue;
 pub mod echo;
 pub mod enemy;
+pub mod flow;
 pub mod fx;
 pub mod home;
 pub mod intro;
@@ -19,31 +20,63 @@ pub mod stats;
 pub mod stars;
 pub mod terrain;
 pub mod typing;
+pub mod warp;
 
 use crate::input::Controls;
 use chatter::Chatter;
 use cockpit::Cockpit;
 use cue::Cue;
-use enemy::{Action, Enemy, Kind, Side};
+use enemy::{Action, Enemy, Kind, Rank, Side};
+use flow::{Flow, Pace};
 use fx::{Particle, Tint};
-use powerup::{Drop, Loot, Pod, PodSpawner, PowerUp, Powers};
+use powerup::{Drop, Loot, Pod, PodSpawner, PowerUp, Powers, Shelf, SHELF_ID};
 use rng::Rng;
 use route::Route;
 use sector::{Phase, Sector};
 use ship::{Hit, Ship};
-use shot::{Owner, Shot};
+use shot::{Bolt, Owner, Shot};
 use spawn::Spawner;
 use stars::Starfield;
 use stats::{Chain, Stats};
 use terrain::Terrain;
 use typing::{Key, Target, Typing};
+use warp::Maw;
 
 /// Fixed simulation step: 60 Hz, as in Entity.
 pub const DT: f32 = 1.0 / 60.0;
 const SHOT_SPEED: f32 = 260.0;
 const ENEMY_SHOT_SPEED: f32 = 70.0;
-/// Chance that a ship fires at the other side rather than at the player.
+/// Chance that a ship fires at the other side rather than at the player:
+/// half the time at first, less the further you go, as word of you spreads.
 const WAR_FIRE: f32 = 0.5;
+/// Weapon power-ups held (a level counting once) for the full drive, and
+/// how fast the drive follows what's held, per second.
+const MIGHT_FULL: f32 = 8.0;
+const MIGHT_EASE: f32 = 0.35;
+/// At the full drive the tunnel runs this much faster, and the war's ships
+/// and fire move this much quicker.
+const DRIVE_SCROLL: f32 = 0.5;
+const DRIVE_ACTION: f32 = 0.35;
+/// Each weapon power-up held makes pods come this much more slowly, and a
+/// kill this much less likely to leave one.
+const POD_SCARCITY: f32 = 0.45;
+const DROP_SCARCITY: f32 = 0.7;
+/// Sinking a big ship turns the enemy fire in the air to these points a shot,
+/// and this much shield a shot, up to a fifth of the bar.
+const CANCEL_POINTS: u32 = 10;
+/// How fast a crawler follows the rock's face as it changes, per second.
+const CLING: f32 = 14.0;
+/// A flagship's part shot off: its points, and the share of the hull's
+/// hits it takes with it (a tenth).
+const PART_POINTS: u32 = 1000;
+const PART_TO_HULL: u8 = 10;
+/// Capsules thin out too the more the ship carries, and the armory's prices
+/// go up one for every this many power-ups held.
+const CAPSULE_SCARCITY: f32 = 0.5;
+const PRICE_STEP: usize = 3;
+const CANCEL_SHIELD: f32 = 0.01;
+const CANCEL_SHIELD_MAX: f32 = 0.2;
+const WAR_FIRE_LATE: f32 = 0.25;
 /// How much a jammer on screen takes off every echo's clarity.
 const JAM: f32 = 0.3;
 const MINE_SHRAPNEL: usize = 8;
@@ -53,14 +86,24 @@ const EXTEND_EVERY: u32 = 60_000;
 const MAX_LIVES: u8 = 5;
 /// Scraping a tunnel wall: a nag, not a bullet.
 const SCRAPE_DAMAGE: f32 = 0.1;
-/// Every this many sectors a carrier guards the gates.
-const GUARD_EVERY: u32 = 3;
+/// Every this many sectors is a boss sector: a fleet's flagship comes, and
+/// the gates wait until it falls.
+pub const BOSS_EVERY: u32 = 3;
+/// When the flagship arrives, in sector time.
+const BOSS_AT: f32 = 26.0;
+/// What a smart bomb takes off a flagship (it can't be bombed away whole).
+const BOMB_ON_FLAGSHIP: u8 = 20;
 /// A lancer's beam takes this much shield.
 const BEAM_DAMAGE: f32 = 0.5;
 /// Seconds the field takes to swing round after a portal.
 pub const TURN_TIME: f32 = 1.6;
 /// How long a receiver note stays up, in seconds.
 const NOTE_TIME: f32 = 6.0;
+const MISSILE_SPEED: f32 = 170.0;
+/// How fast the magnet draws a drop in, dots per second.
+const MAGNET_PULL: f32 = 110.0;
+/// How fast the war slides away behind you while space folds.
+const FOLD_SLIDE: f32 = 260.0;
 
 /// An axis-aligned box in dots.
 #[derive(Clone, Copy, Debug)]
@@ -135,6 +178,10 @@ pub struct Game {
     /// power-ups destroyed ships left behind, for the pilot to fly into
     pub drops: Vec<Drop>,
     pub powers: Powers,
+    /// capsules held for the armory
+    pub capsules: u8,
+    /// the armory's shelf: every power-up, bought by typing its word
+    pub shelf: Vec<Shelf>,
     /// seconds since the last smart bomb, for its flash
     pub bomb_t: f32,
     /// the power-up just claimed or lost, and seconds left to show it
@@ -157,6 +204,24 @@ pub struct Game {
     pub note: Option<(String, f32)>,
     spawner: Spawner,
     rng: Rng,
+    /// the run's seed: its order of songs comes from it
+    pub seed: u64,
+    /// the song playing now (an index in `songs::SONGS`), for the header
+    pub playing: Option<u16>,
+    /// the tunnel's pace: cruise, rush or drift
+    pub flow: Flow,
+    /// rift maws in the tunnel, and when this sector's comes (sector time)
+    pub maws: Vec<Maw>,
+    maw_at: Option<f32>,
+    /// when this sector's flagship comes (sector time), in a boss sector
+    boss_at: Option<f32>,
+    /// seconds left of a space warp under way
+    pub warp: f32,
+    /// How much the ship carries, eased (0 to 1): the more it has, the faster
+    /// the tunnel runs and the quicker the war moves (`scroll`, `action`).
+    pub might: f32,
+    /// how the ship moved last tick, dots per second: seasoned ships aim ahead of it
+    ship_v: (f32, f32),
 }
 
 impl Game {
@@ -188,6 +253,8 @@ impl Game {
             pods: Vec::new(),
             drops: Vec::new(),
             powers: Powers::default(),
+            capsules: 0,
+            shelf: Shelf::all(),
             bomb_t: 10.0,
             power_note: None,
             pods_spawner: PodSpawner::default(),
@@ -201,6 +268,15 @@ impl Game {
             note: None,
             spawner: Spawner::default(),
             rng,
+            seed,
+            playing: None,
+            flow: Flow::new(1),
+            maws: Vec::new(),
+            maw_at: None,
+            boss_at: None,
+            warp: 0.0,
+            might: 0.0,
+            ship_v: (0.0, 0.0),
         }
     }
 
@@ -251,6 +327,7 @@ impl Game {
         let closeness = self.closeness();
         self.sector = Sector::new(n.max(1), closeness, &mut self.rng);
         self.terrain = Terrain::new(self.sector.number, &mut self.rng);
+        self.new_sector_extras();
         self.set_state(State::Flight);
     }
 
@@ -333,12 +410,19 @@ impl Game {
         // through a portal the stars streak past
         // the stars stream past in flight, streak through a turn, and hold
         // still while the ship drifts dead in the cockpit scene
-        let warp = match self.state {
+        let flying = self.state == State::Flight;
+        // the pace: the tunnel and what drifts with it; a fold races past
+        if flying {
+            let full = (self.powers.held() as f32 / MIGHT_FULL).min(1.0);
+            self.might += (full - self.might) * (MIGHT_EASE * DT).min(1.0);
+        }
+        let speed = self.pace();
+        let streak = match self.state {
             State::Turn => 6.0,
             State::Cockpit => 0.0,
-            _ => 1.0,
+            _ => speed,
         };
-        self.stars.update(DT, warp, self.w, self.h, &mut self.rng);
+        self.stars.update(DT, streak, self.w, self.h, &mut self.rng);
         if self.state == State::Turn && self.state_t >= TURN_TIME {
             // the first turn, out of the cockpit, goes straight into sector 1
             let next = match () {
@@ -358,7 +442,8 @@ impl Game {
         self.chain.tick(DT);
         if self.state == State::Flight {
             self.stats.seconds += DT;
-            self.terrain.update(DT);
+            self.terrain.h = self.h;
+            self.terrain.update(DT * speed);
             self.scrape_walls();
             self.chatter.update(DT, &mut self.rng);
         }
@@ -376,29 +461,144 @@ impl Game {
             fx::burst(&mut self.particles, cx - 4.0, cy, 2, 6.0, Tint::Player, &mut self.rng);
         }
         let interval = if self.powers.rapid { 0.06 } else { 0.11 };
-        if self.state == State::Flight && self.ship.update(c, DT, self.w, self.h, interval) {
+        let was = (self.ship.x, self.ship.y);
+        let fired = self.state == State::Flight && self.ship.update(c, DT, self.w, self.h, interval);
+        self.ship_v = ((self.ship.x - was.0) / DT, (self.ship.y - was.1) / DT);
+        if fired {
             let (x, y) = self.ship.nose();
-            self.shots.push(Shot::new(x, y, SHOT_SPEED, 0.0, Owner::Player));
+            let bolt = if self.powers.laser { Bolt::Laser } else { Bolt::Gun };
+            self.shots.push(Shot::new(x, y, SHOT_SPEED, 0.0, Owner::Player).with(bolt));
             self.cues.push(Cue::Shot);
-            if self.powers.spread {
-                for vy in [-45.0, 45.0] {
-                    self.shots.push(Shot::new(x - 2.0, y, SHOT_SPEED * 0.95, vy, Owner::Player));
-                }
+            let fan: &[f32] = match self.powers.spread {
+                0 => &[],
+                1 => &[-45.0, 45.0],
+                _ => &[-45.0, 45.0, -95.0, 95.0],
+            };
+            for &vy in fan {
+                self.shots.push(Shot::new(x - 2.0, y, SHOT_SPEED * 0.95, vy, Owner::Player).with(bolt));
+            }
+        }
+        // missiles: a pair from the wings every so often while the gun fires,
+        // and one from each drone
+        if self.state == State::Flight && self.powers.missiles && c.fire && self.powers.missile_in <= 0.0 {
+            self.powers.missile_in = powerup::MISSILE_EVERY;
+            let (x, y) = (self.ship.x + 8.0, self.ship.y);
+            for (dy, vy) in [(0.0, -60.0), (ship::SHIP_H, 60.0)] {
+                self.shots.push(Shot::new(x, y + dy, 90.0, vy, Owner::Player).with(Bolt::Missile));
+            }
+            for d in &self.powers.drones {
+                self.shots.push(Shot::new(d.x + 4.0, d.y + 2.0, 90.0, 0.0, Owner::Player).with(Bolt::Missile));
             }
         }
         if self.state == State::Flight {
+            // the drones fly with the ship's weapons: its laser, a faster gun
+            // with rapid fire, and a pair of angled shots with spread
             let station = (self.ship.x, self.ship.y);
-            if let Some(d) = &mut self.powers.drone {
-                if d.update(DT, station) {
-                    self.shots.push(Shot::new(d.x + 6.0, d.y + 2.0, SHOT_SPEED, 0.0, Owner::Player));
+            let bolt = if self.powers.laser { Bolt::Laser } else { Bolt::Gun };
+            let every = if self.powers.rapid { 0.2 } else { 0.32 };
+            let fan: &[f32] = if self.powers.spread > 0 { &[0.0, -35.0, 35.0] } else { &[0.0] };
+            for d in &mut self.powers.drones {
+                if d.update(DT, station, self.h, every) {
+                    for &vy in fan {
+                        self.shots.push(Shot::new(d.x + 6.0, d.y + 2.0, SHOT_SPEED, vy, Owner::Player).with(bolt));
+                    }
                 }
+            }
+            // a maw's pull drags at the ship
+            if self.warp <= 0.0 {
+                let at = self.ship.center();
+                let (mut vx, mut vy) = (0.0, 0.0);
+                for m in &self.maws {
+                    let (x, y) = m.pull(at);
+                    vx += x;
+                    vy += y;
+                }
+                self.ship.x += vx * DT;
+                self.ship.y += vy * DT;
+                self.ship.clamp(self.w, self.h);
             }
         }
         // slow time: the war, its fire, echoes and pods all run slow; you don't
         let war_dt = if self.powers.slow > 0.0 { DT * powerup::SLOW_FACTOR } else { DT };
-        if self.state == State::Flight && self.sector.phase == Phase::Flight {
-            self.spawner.update(DT, self.w, self.h, self.sector.number, &mut self.rng, &mut self.enemies);
+        // the ships and their fire move quicker the more the ship carries
+        let act_dt = war_dt * self.action();
+        // a boss sector: the flagship comes, and while it lives the gates
+        // wait and the pace holds steady; its own launches are the war
+        if flying && self.sector.phase == Phase::Flight && self.boss_at.is_some_and(|t| self.sector.t >= t) {
+            self.boss_at = None;
+            let side = if self.rng.unit() < 0.5 { Side::Amber } else { Side::Jade };
+            let n = self.sector.number / BOSS_EVERY;
+            // from the second flagship on, it comes shielded
+            let shield = (20 * n.saturating_sub(1)).min(60) as u8;
+            self.enemies.push(Enemy::flagship(side, self.w + 4.0, self.h, self.w, n, &mut self.rng).shielded(shield));
+            self.sector.hold = true;
+            self.cues.push(Cue::Boss);
+            let name = if side == Side::Amber { "Amber" } else { "Jade" };
+            self.note = Some((format!("\u{26a0} the {name} flagship · the gates wait until it falls"), NOTE_TIME));
+            log::info!("flagship in sector {} ({name}, {} hp)", self.sector.number, self.enemies.last().map_or(0, |e| e.hp));
         }
+        let boss = self.flagship().is_some();
+        if boss {
+            self.flow.settle();
+        }
+        if flying && self.sector.phase == Phase::Flight && self.warp <= 0.0 {
+            // a rush brings the war thicker, a drift thins it
+            if !boss {
+                self.spawner.walls = self.terrain.style != terrain::Style::Open;
+                self.spawner.update(DT * speed, self.w, self.h, self.sector.number, &mut self.rng, &mut self.enemies);
+            }
+            match self.flow.update(DT, &mut self.rng) {
+                Some(Pace::Rush) => {
+                    self.cues.push(Cue::Rush);
+                    self.power_note = Some(("\u{203a}\u{203a}\u{203a} rush".to_string(), 2.5));
+                    log::info!("pace: rush");
+                }
+                Some(p) => log::info!("pace: {p:?}"),
+                None => {}
+            }
+            // the sector goes by with the pace (a rush brings the gates sooner)
+            self.sector.advance(war_dt * (speed - 1.0));
+            if self.maw_at.is_some_and(|t| self.sector.t >= t) {
+                self.maw_at = None;
+                let y = self.rng.range(self.h * 0.3, self.h * 0.7);
+                self.maws.push(Maw::new(self.w + warp::CORE * 3.0, y));
+                self.cues.push(Cue::Rift);
+                self.note = Some(("\u{26a0} a rift maw: its pull folds space".to_string(), NOTE_TIME));
+                log::info!("rift maw in sector {}", self.sector.number);
+            }
+        }
+        if flying && self.sector.phase == Phase::Portals {
+            self.flow.settle();
+        }
+        // a fold: the sector races by, and the war slides away behind
+        if flying && self.warp > 0.0 {
+            self.warp = (self.warp - DT).max(0.0);
+            self.sector.advance(warp::WARP_SKIP / warp::WARP_TIME * DT);
+            // all but a flagship: it holds its ground
+            for e in self.enemies.iter_mut().filter(|e| e.kind != Kind::Flagship) {
+                e.x -= FOLD_SLIDE * DT;
+            }
+            for p in &mut self.pods {
+                p.x -= FOLD_SLIDE * DT;
+            }
+            for d in &mut self.drops {
+                d.x -= FOLD_SLIDE * DT;
+            }
+            for s in self.shots.iter_mut().filter(|s| s.owner != Owner::Player) {
+                s.x -= FOLD_SLIDE * DT;
+            }
+        }
+        for m in &mut self.maws {
+            m.update(war_dt, self.h, speed.min(2.0));
+        }
+        if flying && self.warp <= 0.0 {
+            let ship = self.ship.aabb();
+            if let Some(m) = self.maws.iter_mut().find(|m| !m.done && m.aabb().overlaps(&ship)) {
+                m.done = true;
+                self.start_warp();
+            }
+        }
+        self.maws.retain(|m| !m.done);
         if self.state == State::Flight {
             let was = self.sector.phase;
             let pod_letters: Vec<char> = self.pods.iter().filter(|p| p.live()).filter_map(Target::next_letter).collect();
@@ -414,15 +614,12 @@ impl Game {
             if was == Phase::Flight && self.sector.phase == Phase::Portals {
                 self.cues.push(Cue::GatesOpen);
             }
-            if was == Phase::Flight && self.sector.phase == Phase::Portals && self.sector.number.is_multiple_of(GUARD_EVERY) {
-                self.send_guard();
-            }
             self.enter_portal();
         }
         let target_y = self.ship.center().1;
         for i in 0..self.enemies.len() {
             let beam = self.enemies[i].beam().map(|b| b.live);
-            let action = self.enemies[i].update(war_dt, self.w, self.h, target_y, &mut self.rng);
+            let action = self.enemies[i].update(act_dt, self.w, self.h, target_y, &mut self.rng);
             match (beam, self.enemies[i].beam().map(|b| b.live)) {
                 (None, Some(false)) => self.cues.push(Cue::Warning),
                 (Some(false), Some(true)) => self.cues.push(Cue::Beam),
@@ -431,7 +628,18 @@ impl Game {
             match action {
                 Action::None => {}
                 Action::Fire => self.enemy_fires(i),
-                Action::Fan => self.enemy_fan(i),
+                Action::Fan => self.enemy_fan(i, &[-0.35, 0.0, 0.35]),
+                Action::Barrage => self.enemy_fan(i, &[-0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75]),
+                Action::Broadside => {
+                    for k in 0..self.enemies[i].kind.turrets().len() {
+                        let at = self.enemies[i].gun(k);
+                        self.enemy_fires_from(i, at);
+                    }
+                }
+                Action::Gun(k) => {
+                    let at = self.enemies[i].gun(k as usize);
+                    self.enemy_fires_from(i, at);
+                }
                 Action::Launch => {
                     let e = &self.enemies[i];
                     let (x, y) = (e.x, e.y + e.kind.size().1 / 2.0 - 3.0);
@@ -439,6 +647,13 @@ impl Game {
                     self.enemies.push(Enemy::scout(side, x, y, 0.0, &mut self.rng));
                 }
             }
+        }
+        // crawlers cling to the rock, up and over the spires
+        let (cw, ch) = Kind::Crawler.size();
+        for e in self.enemies.iter_mut().filter(|e| e.kind == Kind::Crawler) {
+            let (top, bottom) = self.terrain.depth(e.x + cw / 2.0);
+            let to = if e.ceiling { top } else { self.h - bottom - ch };
+            e.y += (to - e.y) * (CLING * DT).min(1.0);
         }
         // a jammer on screen scrambles every echo in range
         let jam = if self.enemies.iter().any(|e| e.kind == Kind::Jammer && e.hp > 0 && e.x < self.w) { JAM } else { 0.0 };
@@ -450,15 +665,36 @@ impl Game {
         }
         if self.state == State::Flight && self.sector.phase == Phase::Flight {
             let taken = self.taken_letters();
-            if let Some(p) = self.pods_spawner.update(DT, self.w, self.h, self.sector.number, &taken, &mut self.rng) {
+            // the more the ship carries, the rarer the pods
+            let scarce = 1.0 + POD_SCARCITY * self.powers.held() as f32;
+            if let Some(p) = self.pods_spawner.update(DT / scarce, self.w, self.h, self.sector.number, &taken, &mut self.rng) {
                 self.pods.push(p);
             }
         }
         for p in &mut self.pods {
-            p.update(war_dt, self.h);
+            p.update(war_dt, self.h, speed.min(2.0));
         }
         self.pods.retain(|p| !p.done);
-        shot::update(&mut self.shots, DT, war_dt, self.w, self.h);
+        // missiles home on the nearest ship (or maw) ahead
+        let targets: Vec<(f32, f32)> =
+            self.enemies.iter().filter(|e| e.hp > 0 && e.x < self.w).map(|e| e.aabb().center()).chain(self.maws.iter().map(|m| (m.x, m.y))).collect();
+        for s in self.shots.iter_mut().filter(|s| s.bolt == Bolt::Missile) {
+            if let Some(&t) = targets.iter().min_by(|a, b| dist2(**a, (s.x, s.y)).total_cmp(&dist2(**b, (s.x, s.y)))) {
+                s.home(t, MISSILE_SPEED, DT);
+            } else {
+                s.home((s.x + 100.0, s.y), MISSILE_SPEED, DT);
+            }
+        }
+        shot::update(&mut self.shots, DT, act_dt, self.w, self.h);
+        // rock stops shots, everyone's: they break on it in a puff of grit
+        for s in self.shots.iter_mut() {
+            let (top, bottom) = self.terrain.depth(s.x);
+            if s.y < top || s.y > self.h - bottom {
+                s.spent = true;
+                fx::burst(&mut self.particles, s.x, s.y.max(top).min(self.h - bottom), 3, 12.0, Tint::Spark, &mut self.rng);
+            }
+        }
+        self.shots.retain(|s| !s.spent);
         self.collide();
         // a mine destroyed, by anyone, bursts into shrapnel
         let bursts: Vec<((f32, f32), Side)> = self.enemies.iter().filter(|e| e.kind == Kind::Mine && e.hp == 0).map(|e| (e.aabb().center(), e.side)).collect();
@@ -471,22 +707,66 @@ impl Game {
         for e in self.enemies.iter().filter(|e| e.hp == 0 && e.by_player) {
             let (cx, cy) = e.aabb().center();
             // a power-up, or failing that perhaps a shield cell, a little apart
-            let drop = Drop::roll(e.kind.drop_chance(), cx, cy, &mut self.rng).or_else(|| Drop::roll_cell(e.kind.cell_chance(), cx, cy, &mut self.rng));
+            let scarce = 1.0 + DROP_SCARCITY * self.powers.held() as f32;
+            let drop = Drop::roll(e.drop_chance() / scarce, cx, cy, &mut self.rng).or_else(|| Drop::roll_cell(e.kind.cell_chance(), cx, cy, &mut self.rng));
             if let Some(d) = drop {
                 log::debug!("drop {:?} from {:?}", d.kind, e.kind);
                 self.drops.push(d);
+            }
+            // capsules for the armory: what makes fighting pay
+            let n = e.kind.capsules() / (1.0 + CAPSULE_SCARCITY * self.powers.held() as f32);
+            let n = n.floor() as usize + usize::from(self.rng.unit() < n.fract());
+            for k in 0..n {
+                let a = k as f32 * 2.4;
+                self.drops.push(Drop::capsule(cx - 6.0 + a.cos() * 6.0, cy + a.sin() * 6.0));
+            }
+            if e.kind == Kind::Dreadnought {
+                // a dreadnought leaves a second power-up and a cell
+                self.drops.extend(Drop::roll(1.0, cx + 12.0, cy - 6.0, &mut self.rng));
+                self.drops.extend(Drop::roll_cell(1.0, cx + 12.0, cy + 6.0, &mut self.rng));
             }
             if e.kind == Kind::Carrier {
                 // a carrier leaves both
                 self.drops.extend(Drop::roll_cell(1.0, cx + 10.0, cy, &mut self.rng));
             }
+            if e.kind == Kind::Flagship {
+                // a flagship leaves a haul: power-ups and shield
+                for k in 0..3 {
+                    self.drops.extend(Drop::roll(1.0, cx - 8.0 + 8.0 * k as f32, cy - 8.0 + 8.0 * k as f32, &mut self.rng));
+                }
+                self.drops.extend(Drop::roll_cell(1.0, cx + 12.0, cy - 6.0, &mut self.rng));
+                self.drops.extend(Drop::roll_cell(1.0, cx + 12.0, cy + 6.0, &mut self.rng));
+            }
         }
+        // a flagship's shot-off parts smoulder
+        if self.tick.is_multiple_of(4) {
+            let embers: Vec<(f32, f32)> = self.enemies.iter().flat_map(|e| (0..e.parts.len()).filter(|&k| !e.parts[k].live()).map(|k| e.part_center(k))).collect();
+            for (x, y) in embers {
+                fx::burst(&mut self.particles, x, y, 1, 12.0, Tint::Spark, &mut self.rng);
+            }
+        }
+        // a big ship sunk: every enemy shot in the air breaks into sparks,
+        // points and a little shield for the one who sank it
+        if self.enemies.iter().any(|e| e.hp == 0 && e.by_player && e.kind.big()) {
+            self.cancel_fire();
+        }
+        // the flagship down: the gates open soon after
+        if self.sector.hold && self.flagship().is_none() {
+            self.sector.release();
+            self.note = Some(("the flagship falls · the gates open".to_string(), NOTE_TIME));
+            log::info!("flagship down in sector {}", self.sector.number);
+        }
+        let magnet = self.powers.magnet && flying;
+        let at = self.ship.center();
         for d in &mut self.drops {
-            d.update(war_dt, self.h);
+            d.update(war_dt, self.h, speed.min(2.0));
+            if magnet && d.ready() && dist2((d.x, d.y), at) < powerup::MAGNET_REACH.powi(2) {
+                d.pull(at, MAGNET_PULL, DT);
+            }
         }
         if self.state == State::Flight {
             let ship = self.ship.aabb();
-            let grabbed: Vec<Loot> = self.drops.iter_mut().filter(|d| !d.done && d.aabb().overlaps(&ship)).map(|d| {
+            let grabbed: Vec<Loot> = self.drops.iter_mut().filter(|d| !d.done && d.ready() && d.aabb().overlaps(&ship)).map(|d| {
                 d.done = true;
                 d.kind
             }).collect();
@@ -494,9 +774,22 @@ impl Game {
                 self.collect(kind);
             }
         }
+        // the seasoned crews want the power-ups too: a veteran or elite ship
+        // that flies over one takes it (shield cells are no use to them).
+        // There are more of them further on.
+        for d in self.drops.iter_mut().filter(|d| !d.done && matches!(d.kind, Loot::Power(_))) {
+            let b = d.aabb();
+            if let Some(e) = self.enemies.iter().find(|e| e.hp > 0 && e.rank > Rank::Line && e.kind != Kind::Mine && e.aabb().overlaps(&b)) {
+                d.done = true;
+                let (cx, cy) = b.center();
+                fx::burst(&mut self.particles, cx, cy, 8, 25.0, Tint::Side(e.side), &mut self.rng);
+                log::debug!("{:?} {:?} took a {:?}", e.side, e.kind, d.kind);
+            }
+        }
         self.drops.retain(|d| !d.done);
         for e in self.enemies.iter().filter(|e| e.hp == 0) {
             self.cues.push(match e.kind {
+                Kind::Flagship | Kind::Dreadnought => Cue::BossDown,
                 Kind::Scout | Kind::Interceptor => Cue::Kill,
                 Kind::Mine => Cue::Shrapnel,
                 _ => Cue::BigKill,
@@ -530,6 +823,7 @@ impl Game {
         // only what you can see: a target still entering off the right edge
         // can't be locked by a letter you had no way of reading
         let edge = self.w - 2.0;
+        let rise = self.price_rise();
         let mut targets: Vec<&mut dyn Target> = self
             .sector
             .echoes
@@ -538,6 +832,13 @@ impl Game {
             .chain(self.pods.iter_mut().map(|p| p as &mut dyn Target))
             .filter(|t| t.x() < edge)
             .collect();
+        // the armory's shelf comes last: what's out there has first claim
+        // on a letter
+        let open = self.state == State::Flight;
+        for s in &mut self.shelf {
+            s.open = open && self.capsules >= (s.cost() + rise).min(powerup::CAPSULES);
+        }
+        targets.extend(self.shelf.iter_mut().map(|s| s as &mut dyn Target));
         let key = self.typing.key(c, &mut targets);
         self.stats.keys += 1;
         if matches!(key, Key::Miss | Key::Stray) {
@@ -555,7 +856,57 @@ impl Game {
             self.cues.push(Cue::Claimed);
             let pod = self.pods.remove(i);
             self.claim(pod);
+        } else if id >= SHELF_ID {
+            self.buy((id - SHELF_ID) as usize);
         }
+    }
+
+    /// What the armory adds to every price: more the more the ship carries.
+    fn price_rise(&self) -> u8 {
+        (self.powers.held() / PRICE_STEP).min(powerup::CAPSULES as usize) as u8
+    }
+
+    /// What a power-up on the shelf costs now.
+    pub fn price(&self, s: &Shelf) -> u8 {
+        (s.cost() + self.price_rise()).min(powerup::CAPSULES)
+    }
+
+    /// Every enemy shot in the air turned to points and shield.
+    fn cancel_fire(&mut self) {
+        let mut n = 0u32;
+        for s in self.shots.iter_mut().filter(|s| s.owner != Owner::Player) {
+            s.spent = true;
+            n += 1;
+            fx::burst(&mut self.particles, s.x, s.y, 2, 14.0, Tint::Player, &mut self.rng);
+        }
+        self.shots.retain(|s| !s.spent);
+        if n == 0 {
+            return;
+        }
+        self.score += CANCEL_POINTS * n;
+        self.ship.shield = (self.ship.shield + (CANCEL_SHIELD * n as f32).min(CANCEL_SHIELD_MAX)).min(1.0);
+        self.cues.push(Cue::Cancel);
+        self.power_note = Some((format!("+ {n} shots turned to shield"), 2.5));
+        log::info!("cancelled {n} enemy shots");
+    }
+
+    /// A power-up bought from the armory with capsules.
+    fn buy(&mut self, i: usize) {
+        let Some(s) = self.shelf.get_mut(i) else { return };
+        let (kind, cost) = (s.kind, s.cost());
+        s.progress = 0;
+        let cost = (cost + self.price_rise()).min(powerup::CAPSULES);
+        self.capsules = self.capsules.saturating_sub(cost);
+        log::info!("bought {kind:?} for {cost} capsules, {} left", self.capsules);
+        self.powers.take(kind, (self.ship.x, self.ship.y));
+        if kind == PowerUp::Shield {
+            self.ship.shield = 1.0;
+            self.cues.push(Cue::Barrier);
+        }
+        self.cues.push(Cue::Bought);
+        let (cx, cy) = self.ship.center();
+        fx::burst(&mut self.particles, cx, cy, 12, 30.0, Tint::Player, &mut self.rng);
+        self.power_note = Some((format!("+ {}", kind.name()), 2.5));
     }
 
     /// The pilot flies into a drop: a power-up, or a cell of shield back, no
@@ -570,12 +921,22 @@ impl Game {
                 self.cues.push(Cue::Cell);
                 return;
             }
+            Loot::Capsule => {
+                if self.capsules < powerup::CAPSULES {
+                    self.capsules += 1;
+                } else {
+                    self.score += 100;
+                }
+                self.cues.push(Cue::Capsule);
+                return;
+            }
         };
         self.score += 100;
         self.stats.pods += 1;
         self.powers.take(kind, (self.ship.x, self.ship.y));
         if kind == PowerUp::Shield {
             self.ship.shield = 1.0;
+            self.cues.push(Cue::Barrier);
         }
         self.cues.push(Cue::Claimed);
         self.power_note = Some((format!("+ {}", kind.name()), 2.5));
@@ -587,6 +948,7 @@ impl Game {
         self.powers.take(pod.kind, (self.ship.x, self.ship.y));
         if pod.kind == PowerUp::Shield {
             self.ship.shield = 1.0;
+            self.cues.push(Cue::Barrier);
         }
         let (cx, cy) = (pod.x + powerup::POD_W / 2.0, pod.y + powerup::POD_H / 2.0);
         fx::burst(&mut self.particles, cx, cy, 14, 40.0, Tint::Player, &mut self.rng);
@@ -598,12 +960,20 @@ impl Game {
     fn taken_letters(&self) -> Vec<char> {
         let echoes = self.sector.echoes.iter().filter(|e| e.live()).filter_map(Target::next_letter);
         let pods = self.pods.iter().filter(|p| p.live()).filter_map(Target::next_letter);
-        echoes.chain(pods).collect()
+        // and none the armory could sell now
+        let shelf = self.shelf.iter().filter(|s| self.capsules >= self.price(s)).filter_map(Shelf::next_letter);
+        echoes.chain(pods).chain(shelf).collect()
     }
 
     pub fn drop_lock(&mut self) {
-        let mut targets: Vec<&mut dyn Target> =
-            self.sector.echoes.iter_mut().map(|e| e as &mut dyn Target).chain(self.pods.iter_mut().map(|p| p as &mut dyn Target)).collect();
+        let mut targets: Vec<&mut dyn Target> = self
+            .sector
+            .echoes
+            .iter_mut()
+            .map(|e| e as &mut dyn Target)
+            .chain(self.pods.iter_mut().map(|p| p as &mut dyn Target))
+            .chain(self.shelf.iter_mut().map(|s| s as &mut dyn Target))
+            .collect();
         self.typing.drop_lock(&mut targets);
     }
 
@@ -628,13 +998,29 @@ impl Game {
         self.bomb_t = 0.0;
         self.cues.push(Cue::Bomb);
         for e in self.enemies.iter_mut().filter(|e| e.x < self.w && e.hp > 0) {
+            // a bomb takes a shield down, but the ship inside lives
+            if e.shield > 0 {
+                e.shield = 0;
+                e.shield_flash = 0.3;
+                continue;
+            }
+            // a flagship or a dreadnought only takes a heavy blow
+            if e.kind.heavy() && e.hp > BOMB_ON_FLAGSHIP {
+                e.hp -= BOMB_ON_FLAGSHIP;
+                e.flash = 0.3;
+                continue;
+            }
             e.hp = 0;
             e.by_player = true;
             let m = self.chain.link();
-            self.score += e.kind.points() * m;
+            self.score += e.points() * m;
             self.stats.kills += 1;
-            let (cx, cy) = e.aabb().center();
-            fx::burst(&mut self.particles, cx, cy, 18, 55.0, Tint::Side(e.side), &mut self.rng);
+            wreck(&mut self.particles, e, &mut self.rng);
+        }
+        for m in self.maws.iter_mut().filter(|m| m.x < self.w) {
+            m.done = true;
+            self.score += warp::POINTS;
+            fx::burst(&mut self.particles, m.x, m.y, 24, 60.0, Tint::Spark, &mut self.rng);
         }
         self.shots.retain(|s| s.owner == Owner::Player);
         log::info!("smart bomb, {} left", self.powers.bombs);
@@ -693,6 +1079,9 @@ impl Game {
         self.shots.clear();
         self.pods.clear();
         self.drops.clear();
+        self.maws.clear();
+        self.warp = 0.0;
+        self.flow.settle();
         self.typing = Typing::default();
         self.set_state(State::Turn);
     }
@@ -707,11 +1096,64 @@ impl Game {
         self.terrain = Terrain::new(self.sector.number, &mut self.rng);
         self.spawner = Spawner::default();
         self.pods_spawner = PodSpawner::default();
+        self.new_sector_extras();
         self.ship.x = 8.0;
         // through the gate the shield recharges, as docking re-arms in Zendocon
         self.ship.shield = 1.0;
         self.note = None;
         self.set_state(State::Flight);
+    }
+
+    /// A new sector's pace, and whether a rift maw comes (from sector 2, most
+    /// sectors, at a random point before the gates).
+    fn new_sector_extras(&mut self) {
+        let n = self.sector.number;
+        self.flow = Flow::new(n);
+        self.maws.clear();
+        self.warp = 0.0;
+        self.maw_at = (n >= 2 && self.rng.unit() < 0.7).then(|| self.rng.range(14.0, 40.0));
+        self.boss_at = n.is_multiple_of(BOSS_EVERY).then_some(BOSS_AT);
+    }
+
+    /// The flagship on the field, if one is.
+    pub fn flagship(&self) -> Option<&Enemy> {
+        self.enemies.iter().find(|e| e.kind == Kind::Flagship && e.hp > 0)
+    }
+
+    /// How fast this ship's fire flies: quicker further on, and from
+    /// veterans and elites.
+    /// How fast the tunnel runs: its pace, faster the more the ship
+    /// carries; space folding races past.
+    pub fn pace(&self) -> f32 {
+        match () {
+            _ if self.state != State::Flight => 1.0,
+            _ if self.warp > 0.0 => 8.0,
+            _ => self.flow.speed * (1.0 + DRIVE_SCROLL * self.might),
+        }
+    }
+
+    /// How quick the war is: its ships and their fire, quicker the more the
+    /// ship carries.
+    pub fn action(&self) -> f32 {
+        1.0 + DRIVE_ACTION * self.might
+    }
+
+    fn shot_speed(&self, e: &Enemy) -> f32 {
+        let far = (1.0 + 0.04 * self.sector.number.saturating_sub(1) as f32).min(1.35);
+        ENEMY_SHOT_SPEED * far * (1.0 + 0.1 * e.rank as u8 as f32)
+    }
+
+    /// Swallowed by a maw: space folds and the ship is flung ahead along the
+    /// sector, safe while it lasts.
+    fn start_warp(&mut self) {
+        self.warp = warp::WARP_TIME;
+        self.ship.grace = self.ship.grace.max(warp::WARP_TIME + 0.6);
+        self.score += 500;
+        self.cues.push(Cue::Warp);
+        self.note = Some(("space folds · flung ahead along the sector".to_string(), NOTE_TIME));
+        let (cx, cy) = self.ship.center();
+        fx::burst(&mut self.particles, cx, cy, 30, 70.0, Tint::Spark, &mut self.rng);
+        log::info!("warp at {:.1}s in sector {}", self.sector.t, self.sector.number);
     }
 
     /// Extra lives at score milestones: the first at `EXTEND_FIRST`, then every
@@ -731,24 +1173,39 @@ impl Game {
     /// Ship `i` fires: at the nearest ship of the other side half the time, if
     /// there is one, otherwise at the player.
     fn enemy_fires(&mut self, i: usize) {
+        let at = self.enemies[i].muzzle();
+        self.enemy_fires_from(i, at);
+    }
+
+    /// One aimed shot from ship `i`, leaving it at `(mx, my)` (its nose, or
+    /// one of its turrets).
+    fn enemy_fires_from(&mut self, i: usize, (mx, my): (f32, f32)) {
         let e = &self.enemies[i];
-        let (mx, my) = e.muzzle();
         let rival = self
             .enemies
             .iter()
             .filter(|o| o.side == e.side.other() && o.x < self.w)
             .map(|o| o.aabb().center())
             .min_by(|a, b| dist2(*a, (mx, my)).total_cmp(&dist2(*b, (mx, my))));
+        let far = (self.sector.number.saturating_sub(1) as f32 / 4.0).min(1.0);
+        let war_fire = WAR_FIRE + (WAR_FIRE_LATE - WAR_FIRE) * far;
+        // veterans lead the ship a little, elites fully: they aim where it's going
+        let lead = 0.5 * e.rank as u8 as f32;
         let target = match rival {
-            Some(r) if self.rng.unit() < WAR_FIRE => r,
-            _ if self.state == State::Flight => self.ship.center(),
+            Some(r) if self.rng.unit() < war_fire => r,
+            _ if self.state == State::Flight => {
+                let (cx, cy) = self.ship.center();
+                let t = ((cx - mx).hypot(cy - my) / self.shot_speed(e)).min(1.5);
+                (cx + self.ship_v.0 * t * lead, cy + self.ship_v.1 * t * lead)
+            }
             // no player: fire straight ahead
             _ => (mx - 1.0, my),
         };
         let (dx, dy) = (target.0 - mx, target.1 - my);
         let len = (dx * dx + dy * dy).sqrt().max(0.001);
         let side = e.side;
-        self.shots.push(Shot::new(mx, my, dx / len * ENEMY_SHOT_SPEED, dy / len * ENEMY_SHOT_SPEED, Owner::Enemy(side)));
+        let v = self.shot_speed(e);
+        self.shots.push(Shot::new(mx, my, dx / len * v, dy / len * v, Owner::Enemy(side)));
     }
 
     /// The ship against the tunnel walls: a scrape costs shield, and the wall
@@ -762,34 +1219,38 @@ impl Game {
             bottom = bottom.max(d);
         }
         let floor = self.h - bottom;
-        if b.y0 < top {
-            self.ship.y += top - b.y0;
+        let into = if b.y0 < top {
+            top - b.y0
         } else if b.y1 > floor {
-            self.ship.y -= b.y1 - floor;
+            -(b.y1 - floor)
         } else {
             return;
+        };
+        // flown into the side of a spire: pushed back along the tunnel, if
+        // that's the shorter way out (it never throws you to its tip)
+        let clear = |x: f32| {
+            let (t, d) = self.terrain.depth(x);
+            b.y0 >= t && b.y1 <= self.h - d
+        };
+        let back = (1..=24).map(|k| k as f32).find(|&k| clear(b.x1 - k) && clear(b.x0 - k) && clear((b.x0 + b.x1) / 2.0 - k));
+        match back {
+            Some(k) if top.max(bottom) > self.terrain.wall() && k < into.abs() && self.ship.x - k >= 0.0 => self.ship.x -= k,
+            _ => self.ship.y += into,
         }
+        self.ship.clamp(self.w, self.h);
         self.ship_hit(SCRAPE_DAMAGE);
     }
 
-    /// A carrier comes to hold in front of the gates as they open.
-    fn send_guard(&mut self) {
-        let side = if self.rng.unit() < 0.5 { Side::Amber } else { Side::Jade };
-        let y = self.h / 2.0 - 8.0;
-        let hold = self.w * 0.55;
-        self.enemies.push(Enemy::of(Kind::Carrier, side, self.w + 2.0, y, hold, &mut self.rng));
-        self.note = Some(("⚠ a carrier guards the gates".to_string(), NOTE_TIME));
-        log::info!("gate guard in sector {}", self.sector.number);
-    }
-
-    /// A carrier's salvo: three shots fanned out ahead of it.
-    fn enemy_fan(&mut self, i: usize) {
+    /// A salvo fanned out ahead of ship `i`, at these angles: a carrier's
+    /// three, an elite gunship's, a flagship's barrage of seven.
+    fn enemy_fan(&mut self, i: usize, angles: &[f32]) {
         let e = &self.enemies[i];
         let (mx, my) = e.muzzle();
         let side = e.side;
-        for a in [-0.35f32, 0.0, 0.35] {
+        let v = self.shot_speed(e);
+        for &a in angles {
             let (sin, cos) = a.sin_cos();
-            self.shots.push(Shot::new(mx, my, -cos * ENEMY_SHOT_SPEED, sin * ENEMY_SHOT_SPEED, Owner::Enemy(side)));
+            self.shots.push(Shot::new(mx, my, -cos * v, sin * v, Owner::Enemy(side)));
         }
     }
 
@@ -807,16 +1268,31 @@ impl Game {
         }
         for s in self.shots.iter_mut().filter(|s| !s.spent) {
             let owner = s.owner;
-            // keep your fire off the pods: a shot pod is lost
+            // a pod is caught in the crossfire: anyone's shot cracks it, and a
+            // shot pod is lost. Keep your own fire off it, and type it out
+            // before the war breaks it.
+            if let Some(p) = self.pods.iter_mut().find(|p| !p.done && p.aabb().contains(s.x, s.y)) {
+                s.spent = true;
+                let broken = p.shot();
+                if broken {
+                    self.cues.push(Cue::PodBroken);
+                }
+                let n = if broken { 10 } else { 3 };
+                fx::burst(&mut self.particles, s.x, s.y, n, 30.0, Tint::Spark, &mut self.rng);
+                continue;
+            }
             if owner == Owner::Player {
-                if let Some(p) = self.pods.iter_mut().find(|p| !p.done && p.aabb().contains(s.x, s.y)) {
+                if let Some(m) = self.maws.iter_mut().find(|m| !m.done && m.aabb().contains(s.x, s.y)) {
                     s.spent = true;
-                    let broken = p.shot();
-                    if broken {
-                        self.cues.push(Cue::PodBroken);
+                    if m.hit(s.bolt.damage()) {
+                        self.score += warp::POINTS * self.chain.link();
+                        self.stats.kills += 1;
+                        self.cues.push(Cue::BigKill);
+                        fx::burst(&mut self.particles, m.x, m.y, 30, 60.0, Tint::Spark, &mut self.rng);
+                        self.drops.extend(Drop::roll(0.6, m.x, m.y, &mut self.rng));
+                    } else {
+                        fx::burst(&mut self.particles, s.x, s.y, 3, 30.0, Tint::Spark, &mut self.rng);
                     }
-                    let n = if broken { 10 } else { 3 };
-                    fx::burst(&mut self.particles, s.x, s.y, n, 30.0, Tint::Spark, &mut self.rng);
                     continue;
                 }
             }
@@ -824,17 +1300,57 @@ impl Game {
                 Owner::Player => true,
                 Owner::Enemy(side) => e.side != side,
             };
-            if let Some(e) = self.enemies.iter_mut().find(|e| e.hp > 0 && hurts(e) && e.aabb().contains(s.x, s.y)) {
+            // a shield soaks the shot up, whatever it is, until it's shot away
+            if let Some(e) = self.enemies.iter_mut().find(|e| e.hp > 0 && hurts(e) && e.in_shield(s.x, s.y)) {
                 s.spent = true;
-                e.hp -= 1;
+                e.shield = e.shield.saturating_sub(s.bolt.damage());
+                e.shield_flash = 0.12;
+                if e.shield == 0 {
+                    let ((cx, cy), (rx, _)) = e.shield_ring();
+                    fx::burst(&mut self.particles, cx, cy, 24, rx * 1.5 + 20.0, Tint::Spark, &mut self.rng);
+                    if owner == Owner::Player {
+                        self.cues.push(Cue::ShieldBreak);
+                    }
+                } else {
+                    fx::burst(&mut self.particles, s.x, s.y, 2, 20.0, Tint::Spark, &mut self.rng);
+                }
+                continue;
+            }
+            if let Some(e) = self.enemies.iter_mut().find(|e| e.hp > 0 && hurts(e) && e.aabb().contains(s.x, s.y)) {
+                // a flagship's part takes the hit for the hull while it lasts
+                if let Some(k) = e.part_at(s.x, s.y) {
+                    s.spent = true;
+                    let p = &mut e.parts[k];
+                    p.hp = p.hp.saturating_sub(s.bolt.damage());
+                    p.flash = 0.08;
+                    if p.hp == 0 {
+                        // shot off: a blast, a chunk out of the hull, a capsule
+                        let (cx, cy) = e.part_center(k);
+                        e.hp = e.hp.saturating_sub(e.max_hp / PART_TO_HULL).max(1);
+                        e.flash = 0.15;
+                        fx::burst(&mut self.particles, cx, cy, 36, 70.0, Tint::Side(e.side), &mut self.rng);
+                        fx::burst(&mut self.particles, cx, cy, 16, 40.0, Tint::Spark, &mut self.rng);
+                        self.drops.push(Drop::capsule(cx - 8.0, cy));
+                        if owner == Owner::Player {
+                            self.score += PART_POINTS * self.chain.link();
+                        }
+                        self.cues.push(Cue::BigKill);
+                        log::info!("flagship lost its {:?}", e.parts[k].kind);
+                    } else {
+                        fx::burst(&mut self.particles, s.x, s.y, 3, 30.0, Tint::Spark, &mut self.rng);
+                    }
+                    continue;
+                }
+                // a laser bolt flies on through what it kills
+                s.spent = !(s.bolt == Bolt::Laser && e.hp <= s.bolt.damage());
+                e.hp = e.hp.saturating_sub(s.bolt.damage());
                 e.flash = 0.08;
                 if e.hp == 0 {
-                    let (cx, cy) = e.aabb().center();
-                    fx::burst(&mut self.particles, cx, cy, 18, 50.0, Tint::Side(e.side), &mut self.rng);
+                    wreck(&mut self.particles, e, &mut self.rng);
                     if owner == Owner::Player {
                         e.by_player = true;
                         let m = self.chain.link();
-                        self.score += e.kind.points() * m;
+                        self.score += e.points() * m;
                         self.stats.kills += 1;
                     }
                 } else {
@@ -848,10 +1364,17 @@ impl Game {
             }
         }
         if flying {
-            // carriers are too big to ram: they just hurt
+            // the big ships are too big to ram: their hulls are solid, they
+            // hurt, and shove the ship out to the nearer open side
+            let mut shove = 0.0f32;
             for e in self.enemies.iter_mut().filter(|e| e.hp > 0 && e.aabb().overlaps(&ship_box)) {
-                if e.kind == Kind::Carrier {
+                if e.kind.big() {
                     hits.push(ship::RAM_DAMAGE);
+                    let b = e.aabb();
+                    let (up, down) = (ship_box.y1 - b.y0 + 1.0, b.y1 - ship_box.y0 + 1.0);
+                    let room_up = self.ship.y - up >= 0.0;
+                    let room_down = self.ship.y + down <= self.h - ship::SHIP_H;
+                    shove = if (up <= down && room_up) || !room_down { -up } else { down };
                     continue;
                 }
                 // a ram destroys the rammer either way
@@ -859,6 +1382,9 @@ impl Game {
                 let (cx, cy) = e.aabb().center();
                 fx::burst(&mut self.particles, cx, cy, 18, 50.0, Tint::Side(e.side), &mut self.rng);
                 hits.push(ship::RAM_DAMAGE);
+            }
+            if shove != 0.0 {
+                self.ship.y = (self.ship.y + shove).clamp(0.0, (self.h - ship::SHIP_H).max(0.0));
             }
         }
         for damage in hits {
@@ -868,6 +1394,13 @@ impl Game {
 
     fn ship_hit(&mut self, damage: f32) {
         let (cx, cy) = self.ship.center();
+        // the barrier: nothing gets through while it lasts
+        if self.powers.barrier > 0.0 {
+            if self.tick.is_multiple_of(3) {
+                fx::burst(&mut self.particles, cx, cy, 3, 40.0, Tint::Spark, &mut self.rng);
+            }
+            return;
+        }
         let hit = self.ship.hit(damage);
         if hit.is_some() {
             self.chain.snap();
@@ -877,13 +1410,18 @@ impl Game {
             Some(Hit::Shield) => {
                 self.cues.push(Cue::ShieldHit);
                 fx::burst(&mut self.particles, cx, cy, 6, 35.0, Tint::Spark, &mut self.rng);
+                // hits wear on what the ship carries
+                if let Some(lost) = self.powers.wear(damage) {
+                    self.knock_loose(lost);
+                }
             }
             Some(Hit::Life) => {
                 self.cues.push(Cue::LifeLost);
                 fx::burst(&mut self.particles, cx, cy, 30, 60.0, Tint::Player, &mut self.rng);
                 if let Some(lost) = self.powers.lose_one() {
-                    self.power_note = Some((format!("- {}", lost.name()), 2.5));
+                    self.knock_loose(lost);
                 }
+                self.powers.wear = 0.0;
                 log::info!("life lost, {} left", self.ship.lives);
             }
             Some(Hit::Dead) => {
@@ -892,6 +1430,32 @@ impl Game {
                 log::info!("game over, score {}", self.score);
             }
         }
+    }
+}
+
+impl Game {
+    /// A power-up knocked off the ship: it tumbles away, to be caught again.
+    fn knock_loose(&mut self, kind: PowerUp) {
+        let (cx, cy) = self.ship.center();
+        self.drops.push(Drop::knocked(kind, cx, cy, &mut self.rng));
+        self.cues.push(Cue::PowerLost);
+        self.power_note = Some((format!("- {}", kind.name()), 2.5));
+        log::info!("knocked loose: {kind:?}");
+    }
+}
+
+/// A ship blown apart: one burst, or for the big ones a burst at each end
+/// and one in the middle, wider.
+fn wreck(particles: &mut Vec<fx::Particle>, e: &Enemy, rng: &mut Rng) {
+    let (cx, cy) = e.aabb().center();
+    if !e.kind.big() {
+        fx::burst(particles, cx, cy, 18, 50.0, Tint::Side(e.side), rng);
+        return;
+    }
+    let (w, _) = e.kind.size();
+    fx::burst(particles, cx, cy, 40, 80.0, Tint::Side(e.side), rng);
+    for dx in [-w / 3.0, w / 3.0] {
+        fx::burst(particles, cx + dx, cy, 16, 45.0, Tint::Spark, rng);
     }
 }
 
@@ -904,10 +1468,97 @@ mod tests {
     use super::enemy::Side;
     use super::*;
 
+    /// A game at a steady cruise, so a sector takes its set time.
     fn game() -> Game {
         let mut g = Game::new(7);
         g.resize(80, 20);
+        g.flow.settle();
         g
+    }
+
+    #[test]
+    fn a_rush_brings_the_gates_sooner_and_a_drift_later() {
+        let gates_at = |pace: Pace| {
+            let mut g = game();
+            g.flow.pace = pace;
+            for t in 1..60 * 120 {
+                g.update(&Controls::default());
+                g.ship.grace = 1.0;
+                if g.sector.phase == Phase::Portals {
+                    return t as f32 / 60.0;
+                }
+            }
+            f32::MAX
+        };
+        let (rush, cruise, drift) = (gates_at(Pace::Rush), gates_at(Pace::Cruise), gates_at(Pace::Drift));
+        assert!(rush < cruise - 10.0 && drift > cruise + 10.0, "{rush} {cruise} {drift}");
+    }
+
+    #[test]
+    fn a_maw_pulls_the_ship_in_and_folds_space_ahead() {
+        let mut g = game();
+        let (cx, cy) = g.ship.center();
+        g.maws.push(Maw::new(cx + 40.0, cy));
+        let t0 = g.sector.t;
+        let mut warped = false;
+        for _ in 0..60 * 4 {
+            g.update(&Controls::default());
+            warped |= g.warp > 0.0;
+        }
+        assert!(warped && g.maws.is_empty(), "an idle ship is pulled in and swallowed");
+        assert!(g.sector.t - t0 > warp::WARP_SKIP, "flung ahead along the sector: {}", g.sector.t - t0);
+        assert!(g.cues.contains(&Cue::Warp));
+        // flying away gets clear of one
+        let mut g = game();
+        let (cx, cy) = g.ship.center();
+        g.maws.push(Maw::new(cx + 50.0, cy));
+        for _ in 0..60 * 3 {
+            g.update(&Controls { dx: 0.0, dy: 1.0, fire: false });
+        }
+        assert_eq!(g.warp, 0.0, "flying away gets clear");
+    }
+
+    #[test]
+    fn hits_knock_power_ups_loose_and_they_can_be_caught_again() {
+        let mut g = game();
+        g.powers.take(PowerUp::Laser, (0.0, 0.0));
+        g.ship_hit(ship::BULLET_DAMAGE);
+        g.ship.grace = 0.0;
+        assert!(g.powers.laser && g.drops.is_empty(), "one bullet: still held");
+        g.ship_hit(ship::BULLET_DAMAGE);
+        assert!(!g.powers.laser && g.drops.len() == 1, "the second knocks it loose");
+        assert!(g.cues.contains(&Cue::PowerLost));
+        assert!(!g.drops[0].ready(), "not straight back into the ship");
+        for _ in 0..60 {
+            g.update(&Controls::default());
+        }
+        let d = &g.drops[0];
+        g.ship.x = d.x - 6.0;
+        g.ship.y = d.y - 2.0;
+        g.ship.grace = 1.0;
+        for _ in 0..10 {
+            g.update(&Controls::default());
+        }
+        assert!(g.powers.laser, "caught again");
+    }
+
+    #[test]
+    fn a_laser_bolt_flies_on_through_a_kill_and_missiles_home() {
+        let mut g = game();
+        g.enemies.push(Enemy::scout(Side::Amber, 60.0, 30.0, 0.0, &mut Rng::new(1)));
+        g.enemies.push(Enemy::scout(Side::Amber, 90.0, 30.0, 0.0, &mut Rng::new(1)));
+        let (x, y) = g.enemies[0].aabb().center();
+        g.shots.push(Shot::new(x - 2.0, y, 260.0, 0.0, Owner::Player).with(Bolt::Laser));
+        g.collide();
+        assert_eq!(g.enemies[0].hp, 0);
+        assert!(!g.shots[0].spent, "on through the kill");
+        let mut g = game();
+        g.enemies.push(Enemy::of(Kind::Mine, Side::Jade, 120.0, 60.0, 0.0, &mut Rng::new(1)));
+        g.shots.push(Shot::new(20.0, 10.0, 90.0, 0.0, Owner::Player).with(Bolt::Missile));
+        for _ in 0..30 {
+            g.update(&Controls::default());
+        }
+        assert!(g.shots.iter().any(|s| s.bolt == Bolt::Missile && s.vy > 30.0) || g.enemies.iter().all(|e| e.hp < 2), "it turned down toward the mine");
     }
 
     #[test]
@@ -1191,7 +1842,7 @@ mod tests {
     #[test]
     #[ignore]
     fn probe_survival_per_sector() {
-        const SEEDS: u64 = 24;
+        const SEEDS: u64 = 120;
         for level in [1, 2, 3, 5] {
             let mut total = 0.0;
             for seed in 0..SEEDS {
@@ -1204,7 +1855,8 @@ mod tests {
                 while g.state == State::Flight && t < 60 * 60 * 5 {
                     // weave, turning back before the walls, as a player would
                     let b = g.ship.aabb();
-                    let (top, bottom) = g.terrain.depth(b.x1);
+                    // the walls where it is, and any spire coming up
+                    let (top, bottom) = (0..10).map(|k| g.terrain.depth(b.x0 + k as f32 * 4.0)).fold((0.0f32, 0.0f32), |a, d| (a.0.max(d.0), a.1.max(d.1)));
                     if (t % 70 == 0) || b.y0 < top + 3.0 || b.y1 > g.h - bottom - 3.0 {
                         dy = if b.y0 < top + 3.0 { 1.0 } else if b.y1 > g.h - bottom - 3.0 { -1.0 } else { -dy };
                     }
@@ -1222,16 +1874,31 @@ mod tests {
     }
 
     #[test]
-    fn every_third_sector_a_carrier_guards_the_gates() {
-        for (number, guarded) in [(2, false), (3, true)] {
+    fn every_third_sector_a_flagship_comes_and_the_gates_wait_for_it() {
+        for (number, boss) in [(2, false), (3, true)] {
             let mut g = game();
-            g.sector = Sector::new(number, 0.0, &mut Rng::new(2));
-            for _ in 0..60 * 59 {
+            g.start_at(number);
+            g.flow.settle();
+            for _ in 0..60 * 70 {
                 g.update(&Controls::default());
                 g.ship.grace = 1.0;
+                g.ship.shield = 1.0;
             }
-            let guard = g.enemies.iter().any(|e| e.kind == Kind::Carrier && e.x > g.w * 0.4);
-            assert_eq!(guard, guarded, "sector {number}");
+            assert_eq!(g.flagship().is_some(), boss, "sector {number}");
+            assert_eq!(g.sector.phase == Phase::Portals, !boss, "sector {number}: the gates wait for the flagship");
+            if boss {
+                assert!(g.cues.contains(&Cue::Boss) || g.stats.seconds > 0.0);
+                g.enemies.iter_mut().filter(|e| e.kind == Kind::Flagship).for_each(|e| {
+                    e.hp = 0;
+                    e.by_player = true;
+                });
+                for _ in 0..60 * 5 {
+                    g.update(&Controls::default());
+                    g.ship.grace = 1.0;
+                }
+                assert_eq!(g.sector.phase, Phase::Portals, "it falls, and the gates open");
+                assert!(g.drops.len() >= 3 || g.powers.held() > 0, "and it leaves a haul");
+            }
         }
     }
 
@@ -1365,6 +2032,124 @@ mod tests {
     }
 
     #[test]
+    fn capsules_buy_from_the_armory_by_typing_its_word() {
+        let mut g = game();
+        g.collect(Loot::Capsule);
+        assert_eq!(g.capsules, 1);
+        // too dear: the word isn't on sale
+        g.type_letter('b');
+        assert_eq!(g.typing.lock, None);
+        g.capsules = 5;
+        for c in "beam".chars() {
+            g.type_letter(c);
+        }
+        assert!(g.powers.laser && g.capsules == 1, "bought, and paid for");
+        assert!(g.cues.contains(&Cue::Bought));
+        for _ in 0..20 {
+            g.collect(Loot::Capsule);
+        }
+        assert_eq!(g.capsules, powerup::CAPSULES, "held up to a limit");
+    }
+
+    #[test]
+    fn sinking_a_big_ship_turns_the_fire_in_the_air_to_shield() {
+        let mut g = game();
+        g.ship.shield = 0.5;
+        g.enemies.push(Enemy::of(Kind::Cruiser, Side::Jade, 100.0, 30.0, 0.0, &mut Rng::new(1)));
+        g.update(&Controls::default());
+        g.shots.clear();
+        g.enemies[0].hp = 1;
+        g.enemies[0].shield = 0;
+        for k in 0..12 {
+            g.shots.push(Shot::new(140.0, 10.0 + k as f32 * 5.0, -1.0, 0.0, Owner::Enemy(Side::Amber)));
+        }
+        let c = g.enemies[0].aabb().center();
+        g.shots.push(Shot::new(c.0, c.1, 0.0, 0.0, Owner::Player));
+        let score = g.score;
+        g.update(&Controls::default());
+        assert!(g.shots.iter().all(|s| s.owner == Owner::Player), "the air is clear");
+        assert!(g.cues.contains(&Cue::Cancel));
+        assert!((g.ship.shield - 0.62).abs() < 0.01, "{}", g.ship.shield);
+        assert!(g.score >= score + 120);
+    }
+
+    #[test]
+    fn the_more_the_ship_carries_the_dearer_the_armory() {
+        let mut g = game();
+        let fork = g.shelf[0].clone();
+        assert_eq!(g.price(&fork), 2);
+        for k in [PowerUp::Spread, PowerUp::Rapid, PowerUp::Laser] {
+            g.powers.take(k, (g.ship.x, g.ship.y));
+        }
+        assert_eq!(g.price(&fork), 3);
+    }
+
+    #[test]
+    fn a_flagship_part_takes_the_hits_until_it_is_shot_off() {
+        let mut g = game();
+        g.enemies.push(Enemy::flagship(Side::Amber, 60.0, g.h, g.w, 1, &mut Rng::new(1)));
+        g.update(&Controls::default());
+        g.shots.clear();
+        let hp = g.enemies[0].hp;
+        let k = g.enemies[0].parts.iter().position(|p| p.kind == enemy::PartKind::Hangar).unwrap();
+        let hits = g.enemies[0].parts[k].hp;
+        for _ in 0..hits {
+            let (x, y) = g.enemies[0].part_center(k);
+            g.shots.push(Shot::new(x, y, 0.0, 0.0, Owner::Player));
+            g.update(&Controls::default());
+            g.ship.grace = 1.0;
+        }
+        let e = &g.enemies[0];
+        assert!(!e.parts[k].live(), "shot off");
+        assert_eq!(e.hp, hp - e.max_hp / 10, "taking a tenth of the hull with it");
+        assert!(g.drops.iter().any(|d| d.kind == Loot::Capsule), "and leaving a capsule");
+        // now the same spot hits the hull
+        let (x, y) = g.enemies[0].part_center(k);
+        g.shots.push(Shot::new(x, y, 0.0, 0.0, Owner::Player));
+        g.update(&Controls::default());
+        assert_eq!(g.enemies[0].hp, hp - g.enemies[0].max_hp / 10 - 1);
+    }
+
+    #[test]
+    fn crawlers_hold_to_the_rock_and_climb_the_spires() {
+        let mut g = game();
+        g.terrain = terrain::Terrain::new(4, &mut Rng::new(4));
+        g.terrain.h = g.h;
+        for ceiling in [true, false] {
+            let mut e = Enemy::of(Kind::Crawler, Side::Jade, g.w - 20.0, 40.0, 0.0, &mut Rng::new(1));
+            e.ceiling = ceiling;
+            g.enemies.push(e);
+        }
+        let mut worst: f32 = 0.0;
+        for t in 0..60 * 4 {
+            g.update(&Controls::default());
+            g.ship.grace = 1.0;
+            for e in g.enemies.iter().filter(|e| e.kind == Kind::Crawler) {
+                let (top, bottom) = g.terrain.depth(e.x + 4.0);
+                let off = if e.ceiling { e.y - top } else { g.h - bottom - 6.0 - e.y };
+                if t > 30 {
+                    worst = worst.max(off.abs());
+                }
+            }
+        }
+        assert!(worst < 8.0, "on the rock: {worst}");
+        assert!(g.enemies.iter().any(|e| e.kind == Kind::Crawler), "still crawling");
+    }
+
+    #[test]
+    fn what_is_out_there_comes_before_the_armory() {
+        let mut g = game();
+        g.capsules = 8;
+        g.pods.push(Pod::new(9, PowerUp::Rapid, "frog", 120.0, 40.0));
+        g.type_letter('f');
+        assert_eq!(g.typing.lock, Some(9), "the pod, not the fork on the shelf");
+        g.drop_lock();
+        g.pods.clear();
+        g.type_letter('f');
+        assert_eq!(g.typing.lock, Some(SHELF_ID), "with no pod, the shelf");
+    }
+
+    #[test]
     fn a_carrier_shot_down_leaves_a_drop_the_pilot_can_fly_into() {
         let mut g = game();
         g.enemies.push(Enemy::of(Kind::Carrier, Side::Jade, 100.0, 30.0, 0.0, &mut Rng::new(1)));
@@ -1372,7 +2157,9 @@ mod tests {
         let c = g.enemies[0].aabb().center();
         g.shots.push(Shot::new(c.0, c.1, 0.0, 0.0, Owner::Player));
         g.update(&Controls::default());
-        assert_eq!(g.drops.len(), 2, "a carrier always drops, and a cell besides");
+        assert_eq!(g.drops.iter().filter(|d| d.kind != Loot::Capsule).count(), 2, "a carrier always drops, and a cell besides");
+        assert_eq!(g.drops.iter().filter(|d| d.kind == Loot::Capsule).count(), 1, "and a capsule");
+        g.drops.retain(|d| d.kind != Loot::Capsule);
         g.drops.truncate(1);
         let d = g.drops[0].clone();
         g.ship.x = d.x - 6.0;
@@ -1380,6 +2167,138 @@ mod tests {
         let pods = g.stats.pods;
         g.update(&Controls::default());
         assert!(g.drops.is_empty() && g.stats.pods == pods + 1, "flown into, collected");
+    }
+
+    #[test]
+    fn spires_stop_shots_from_both_sides() {
+        let mut g = game();
+        g.terrain = terrain::Terrain::new(4, &mut Rng::new(4));
+        g.terrain.h = g.h;
+        // find a spire that reaches well in, on screen
+        let (x, top) = (0..4000).find_map(|s| {
+            g.terrain.scroll = s as f32;
+            (20..(g.w / 2.0) as i32 - 20).map(|x| (x as f32 * 2.0 + 1.0, g.terrain.depth(x as f32 * 2.0 + 1.0).0)).find(|d| d.1 > g.terrain.wall() + 10.0)
+        }).unwrap();
+        g.shots.push(Shot::new(x + 0.5, top - 3.0, 0.0, 0.0, Owner::Player));
+        g.shots.push(Shot::new(x + 0.5, top - 3.0, 0.0, 0.0, Owner::Enemy(Side::Jade)));
+        g.shots.push(Shot::new(x, top + 20.0, 0.0, 0.0, Owner::Player));
+        g.update(&Controls::default());
+        assert_eq!(g.shots.len(), 1, "only the shot in the open flies on");
+    }
+
+    #[test]
+    fn a_shield_soaks_up_shots_until_it_is_shot_away_and_a_bomb_strips_it() {
+        let mut g = game();
+        g.enemies.push(Enemy::of(Kind::Gunship, Side::Jade, 100.0, 30.0, 100.0, &mut Rng::new(1)).shielded(3));
+        let hp = g.enemies[0].hp;
+        let ((cx, cy), (rx, _)) = g.enemies[0].shield_ring();
+        // a shot at the rim, outside the hull: the shield takes it
+        g.shots.push(Shot::new(cx - rx + 3.0, cy, 0.0, 0.0, Owner::Player));
+        g.update(&Controls::default());
+        assert_eq!((g.enemies[0].shield, g.enemies[0].hp), (2, hp), "the shield, not the hull");
+        for _ in 0..2 {
+            let c = g.enemies[0].aabb().center();
+            g.shots.push(Shot::new(c.0, c.1, 0.0, 0.0, Owner::Player));
+            g.update(&Controls::default());
+        }
+        assert_eq!((g.enemies[0].shield, g.enemies[0].hp), (0, hp), "shot away");
+        assert!(g.cues.contains(&Cue::ShieldBreak), "and heard going");
+        let c = g.enemies[0].aabb().center();
+        g.shots.push(Shot::new(c.0, c.1, 0.0, 0.0, Owner::Player));
+        g.update(&Controls::default());
+        assert_eq!(g.enemies[0].hp, hp - 1, "then the hull");
+
+        g.enemies[0] = g.enemies[0].clone().shielded(5);
+        g.powers.bombs = 1;
+        g.bomb();
+        assert_eq!(g.enemies.len(), 1, "a bomb takes the shield down, not the ship inside");
+        assert_eq!(g.enemies[0].shield, 0);
+    }
+
+    #[test]
+    fn a_shield_power_up_raises_a_barrier_nothing_gets_through() {
+        let mut g = game();
+        g.collect(Loot::Power(PowerUp::Shield));
+        assert!(g.powers.barrier > 0.0 && g.cues.contains(&Cue::Barrier));
+        let (x, y) = g.ship.center();
+        for _ in 0..30 {
+            g.shots.push(Shot::new(x, y, 0.0, 0.0, Owner::Enemy(Side::Amber)));
+            g.update(&Controls::default());
+        }
+        assert_eq!((g.ship.shield, g.ship.lives), (1.0, 3), "untouched");
+        g.powers.barrier = 0.0;
+        g.ship.grace = 0.0;
+        g.shots.push(Shot::new(x, y, 0.0, 0.0, Owner::Enemy(Side::Amber)));
+        g.update(&Controls::default());
+        assert!(g.ship.shield < 1.0, "and once it's gone, hits land again");
+    }
+
+    #[test]
+    fn the_more_the_ship_carries_the_faster_the_tunnel_and_the_war() {
+        let mut g = game();
+        g.update(&Controls::default());
+        let (pace, action) = (g.pace(), g.action());
+        for k in [PowerUp::Spread, PowerUp::Spread, PowerUp::Rapid, PowerUp::Laser, PowerUp::Missile, PowerUp::Magnet, PowerUp::Drone, PowerUp::Drone] {
+            g.powers.take(k, (g.ship.x, g.ship.y));
+        }
+        for _ in 0..60 * 3 {
+            g.update(&Controls::default());
+            g.ship.grace = 1.0;
+        }
+        let eased = (g.pace(), g.action());
+        for _ in 0..60 * 15 {
+            g.update(&Controls::default());
+            g.ship.grace = 1.0;
+        }
+        assert!(eased.0 > pace && eased.0 < g.pace(), "it eases in: {pace} {} {}", eased.0, g.pace());
+        assert!(g.pace() > pace * 1.4 && g.action() > action * 1.3, "{} {}", g.pace(), g.action());
+    }
+
+    #[test]
+    fn the_war_breaks_pods_and_seasoned_crews_take_drops() {
+        let mut g = game();
+        g.pods.push(Pod::new(9, PowerUp::Laser, "laser", 120.0, 40.0));
+        let c = g.pods[0].aabb().center();
+        for _ in 0..powerup::POD_HP {
+            g.shots.push(Shot::new(c.0, c.1, 0.0, 0.0, Owner::Enemy(Side::Jade)));
+            g.update(&Controls::default());
+        }
+        assert!(g.pods.iter().all(|p| p.done || !p.live()), "caught in the crossfire");
+
+        let mut g = game();
+        g.enemies.push(Enemy::of(Kind::Gunship, Side::Jade, 100.0, 30.0, 100.0, &mut Rng::new(1)));
+        let (x, y) = g.enemies[0].aabb().center();
+        g.drops.push(Drop::knocked(PowerUp::Laser, x, y, &mut Rng::new(1)));
+        g.drops[0].x = x;
+        g.update(&Controls::default());
+        assert_eq!(g.drops.len(), 1, "a line ship leaves it");
+        g.enemies[0].rank = enemy::Rank::Veteran;
+        g.drops[0].x = x;
+        g.update(&Controls::default());
+        assert!(g.drops.is_empty(), "a veteran takes it");
+    }
+
+    #[test]
+    fn a_big_hull_is_solid_and_a_bomb_only_dents_a_dreadnought() {
+        let mut g = game();
+        let (x, y) = (g.ship.x, g.ship.y);
+        g.enemies.push(Enemy::of(Kind::Dreadnought, Side::Jade, x - 10.0, y - 2.0, 0.0, &mut Rng::new(1)));
+        g.update(&Controls::default());
+        assert!(g.ship.shield < 1.0, "flying into it hurts");
+        assert!(!g.enemies[0].aabb().overlaps(&g.ship.aabb()), "and the ship is shoved clear");
+        assert_eq!(g.enemies.len(), 1, "it shrugs the ram off");
+
+        g.enemies[0].x = g.w * 0.5;
+        let hp = g.enemies[0].hp;
+        g.powers.bombs = 1;
+        g.bomb();
+        assert_eq!(g.enemies[0].hp, hp - BOMB_ON_FLAGSHIP, "a bomb takes a heavy blow off it");
+        g.enemies[0].hp = 1;
+        let c = g.enemies[0].aabb().center();
+        g.shots.push(Shot::new(c.0, c.1, 0.0, 0.0, Owner::Player));
+        g.update(&Controls::default());
+        assert!(g.enemies.iter().all(|e| e.kind != Kind::Dreadnought), "sunk");
+        assert!(g.drops.len() >= 3, "two power-ups and a cell at least: {}", g.drops.len());
     }
 
     #[test]

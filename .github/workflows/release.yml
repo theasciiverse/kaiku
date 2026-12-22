@@ -10,7 +10,7 @@
 # They are built on Ubuntu 22.04, so they run on glibc 2.35 and newer.
 # macOS and Windows use rodio's own output (Core Audio, WASAPI) and their
 # own gamepad APIs. The archives carry
-# README.md and LICENSE.
+# README.md, LICENSE and MUSIC.md (the music credits).
 
 name: release
 
@@ -65,7 +65,7 @@ jobs:
         run: |
           # the binary sits at the top of the archive, where av looks for it
           mkdir -p stage dist
-          cp target/release/$BIN README.md $LICENCE_FILE stage/
+          cp target/release/$BIN README.md $LICENCE_FILE data/music/MUSIC.md stage/
           tar -czf "dist/$ID-${{ matrix.target }}.tar.gz" -C stage .
 
       - uses: actions/upload-artifact@v4
@@ -97,7 +97,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p stage dist
-          cp target/${{ matrix.target }}/release/$BIN README.md $LICENCE_FILE stage/
+          cp target/${{ matrix.target }}/release/$BIN README.md $LICENCE_FILE data/music/MUSIC.md stage/
           tar -czf "dist/$ID-${{ matrix.target }}.tar.gz" -C stage .
 
       - uses: actions/upload-artifact@v4
@@ -127,7 +127,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p stage dist
-          cp target/${{ matrix.target }}/release/$BIN.exe README.md $LICENCE_FILE stage/
+          cp target/${{ matrix.target }}/release/$BIN.exe README.md $LICENCE_FILE data/music/MUSIC.md stage/
           (cd stage && 7z a -tzip "../dist/$ID-${{ matrix.target }}.zip" .)
 
       - uses: actions/upload-artifact@v4

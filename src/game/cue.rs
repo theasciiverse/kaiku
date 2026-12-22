@@ -41,4 +41,24 @@ pub enum Cue {
     /// a letter of the opening crawl, or a repair answered in the cockpit
     Typewriter,
     Repaired,
+    /// the tunnel speeds up
+    Rush,
+    /// a rift maw appears; it swallows the ship and space folds
+    Rift,
+    Warp,
+    /// a power-up knocked off the ship by a hit
+    PowerLost,
+    /// a flagship arrives; a flagship falls
+    Boss,
+    BossDown,
+    /// an enemy's shield shot away
+    ShieldBreak,
+    /// the ship's barrier rising round it
+    Barrier,
+    /// a capsule caught for the armory
+    Capsule,
+    /// a power-up bought from the armory
+    Bought,
+    /// a big ship sunk, and the enemy fire in the air with it
+    Cancel,
 }

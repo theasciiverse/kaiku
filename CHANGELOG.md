@@ -1,5 +1,72 @@
 # Changelog
 
+## 1.1.0 (2026-12-22)
+
+### Play
+- Three new power-ups: **laser** (heavy bolts that fly on through a kill),
+  **homing missiles** and a **magnet** that draws drops in. Spread shot and
+  drones now go up a second level: five shots, and a second drone below.
+- The ship wears its power-ups: swept wings, twin barrels, a laser nose,
+  missile racks and magnet horns, and a longer flame as the pace picks up.
+- Hits wear power-ups off: every 0.35 of a shield's damage knocks the
+  newest loose. It tumbles away and drifts back, to be caught again.
+- The pace changes: cruising, rushes (the tunnel races, the war comes
+  thicker, the gates come sooner) and slow drifts.
+- Rift maws: from sector 2, a creature that pulls at the ship. Let it
+  swallow you and space folds, flinging you ahead along the sector.
+- Drones: up to four now, in formation, and they fly with the ship's
+  weapons: its laser, faster fire with rapid, angled shots with spread, a
+  missile each with missiles. They wear them too.
+- Boss sectors: every third sector a fleet's flagship comes, with its
+  bursts, barrages, beam and launches, and the gates wait until it falls.
+  It replaces the carrier that guarded the gates.
+- Big warships: heavy cruisers (from sector 2) fire both turrets at once,
+  then a fan from the prow; dreadnoughts (from sector 4, outside boss
+  sectors) cross the tunnel rippling fire from six turrets, then beam from
+  the prow, and leave two power-ups and a cell when sunk. The big ships'
+  hulls are solid: a ram hurts once and shoves you clear. A line over a
+  hit big ship shows what's left of it.
+- The war hardens as you go: veterans and elites (tougher, quicker to fire,
+  aiming ahead of you), bigger waves, faster fire, and fleets that turn
+  their guns on you more than on each other.
+- The more you carry, the faster it goes: the tunnel runs up to half as
+  fast again, and the war's ships and fire move up to a third quicker.
+- Power-ups are fought for: the more you carry, the rarer pods and drops
+  get; anyone's fire cracks a pod; veteran and elite ships take power-ups
+  they fly over; hits wear them off sooner.
+- Shields: from sector 2 some ships carry a ring of Braille dots that soaks
+  up shots until it's shot away; a bomb strips it. The big warships and
+  elites always have one, and flagships from the second.
+- Barrier: a shield power-up draws a ring of dots round your ship, dot by
+  dot; nothing gets through for six seconds, and it blinks before it goes.
+- Spires: rough stalactites, stalagmites, icicles and girders reach in
+  from the walls from sector 2, more often further on, and stop shots.
+- Narrower tunnels, closing in sector by sector; from sector 4 some
+  sectors are open space.
+- The armory: kills leave capsules; type a power-up's word in the panel to
+  buy it. The panel has a row more for the words.
+- Wall crawlers: lines of small legged things on the ceiling and floor,
+  firing at you.
+- Flagship parts: shoot off the lance, guns, hangar and engines one by one,
+  each stopping its attack.
+- Sinking a big ship turns the enemy fire in the air into points and
+  shield.
+- Fix: the ship keeps its power-ups' look through the jump between sectors.
+
+### Music
+- A tracker song plays under every sector: 40 chiptunes from the scene
+  (Zalza's *Back to the chipland*, Drozerix, K. Jose and more) and two of
+  Kaiku's own, *Echoes* and *Far Side*, written as XM modules from its
+  theme. Each run shuffles them from light to heavy as the journey goes on;
+  the first sector always opens with Drozerix's *Cabin Fever!*.
+- The songs play as written, and the fighting joins in on their rhythm:
+  kills and big hits sound on the song's own kick and snare, landing on
+  its rows. Over Kaiku's own two songs, a clear echo plays its theme on
+  the song's lead.
+- The top row names the song playing and its composer.
+- Every song, its license and its source are in MUSIC.md; the credits roll
+  names the composers and their songs.
+
 ## 1.0.0 (unreleased)
 
 The first version of Kaiku: Echoes Home.

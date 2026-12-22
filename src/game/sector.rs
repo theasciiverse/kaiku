@@ -58,6 +58,8 @@ pub struct Sector {
     arrived: usize,
     /// how near home this sector is, 0..1: true echoes come clearer
     closeness: f32,
+    /// a flagship lives: the gates wait
+    pub hold: bool,
     next_id: u32,
     pool: Vec<Transmission>,
 }
@@ -74,6 +76,7 @@ impl Sector {
             truth_at,
             arrived: 0,
             closeness,
+            hold: false,
             next_id: number * 100,
             pool: echo::transmissions(),
         }
@@ -89,11 +92,26 @@ impl Sector {
         for e in &mut self.echoes {
             e.update(dt);
         }
-        if self.phase == Phase::Flight && self.t >= PORTALS_AT {
+        if self.phase == Phase::Flight && self.t >= PORTALS_AT && !self.hold {
             self.open_portals(w, h, rng);
         }
         for p in &mut self.portals {
             p.x += (p.rest_x - p.x) * (2.0 * dt).min(1.0);
+        }
+    }
+
+    /// The flagship has fallen: the gates open a few seconds from now, or
+    /// when they were due anyway.
+    pub fn release(&mut self) {
+        self.hold = false;
+        self.t = self.t.max(PORTALS_AT - 3.0);
+    }
+
+    /// Runs the sector's clock on by `s` seconds more than the war's own (a
+    /// rush, a warp; less in a drift), never past the gates opening.
+    pub fn advance(&mut self, s: f32) {
+        if self.phase == Phase::Flight && self.t < PORTALS_AT - 0.5 {
+            self.t = (self.t + s).min(PORTALS_AT - 0.5);
         }
     }
 

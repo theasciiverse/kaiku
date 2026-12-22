@@ -12,10 +12,11 @@ pub const WORDMARK: &str = "KAIKU";
 pub const ECHO: &str = "kaiku";
 pub const SUBTITLE: &str = "echoes home";
 
-/// Rows of the bottom panel, borders included: two lines of content.
-pub const PANEL_ROWS: u16 = 4;
-/// Width of the power-up box, borders included: six 5-cell icons, spaced.
-pub const POWERUP_COLS: u16 = 6 * 6 + 3;
+/// Rows of the bottom panel, borders included: three lines of content (the
+/// armory's icons take two, its words the third).
+pub const PANEL_ROWS: u16 = 5;
+/// Width of the armory, borders included: a 5-cell slot for every power-up.
+pub const POWERUP_COLS: u16 = crate::game::powerup::KINDS as u16 * 5 + 3;
 
 /// The screen, top to bottom: header row, bordered play area, the bottom panel
 /// (receiver for messages, power-up illustrations), HUD row.
@@ -57,7 +58,7 @@ fn put(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style) -> u16 {
 /// Header: the name and its echoes, `KAIKU kaiku kaiku kaiku`, each fainter,
 /// over a Braille waveform: the receiver's trace. `signal` (0..1) is the
 /// strength of what the receiver hears; it sets the waveform's amplitude.
-pub fn header(buf: &mut Buffer, area: Rect, tick: u64, signal: f32) {
+pub fn header(buf: &mut Buffer, area: Rect, tick: u64, signal: f32, song: Option<(&str, &str)>) {
     let bg = Style::default().bg(CHROME_BG);
     wave(buf, area, tick, signal);
     let mut x = put(buf, area.x + 1, area.y, " ", bg);
@@ -73,10 +74,34 @@ pub fn header(buf: &mut Buffer, area: Rect, tick: u64, signal: f32) {
         let style = if k == 0 { bg.fg(fg).add_modifier(Modifier::BOLD) } else { bg.fg(fg) };
         x = put(buf, x, area.y, ECHO, style);
     }
-    put(buf, x, area.y, " ", bg);
+    let end = put(buf, x, area.y, " ", bg);
     let sub = format!(" {SUBTITLE} ");
     let sx = area.right().saturating_sub(sub.chars().count() as u16 + 2);
     put(buf, sx, area.y, &sub, bg.fg(DIM).add_modifier(Modifier::ITALIC));
+    // the song playing, by its composer, just before the subtitle
+    if let Some((title, by)) = song {
+        let room = sx.saturating_sub(end + 4) as usize;
+        let mut text = format!("\u{266a} {title} \u{00b7} {by}");
+        if text.chars().count() > room {
+            text = format!("\u{266a} {title}");
+        }
+        if text.chars().count() <= room {
+            let w = text.chars().count() as u16 + 2;
+            let at = put(buf, sx - w - 2, area.y, " ", bg);
+            let at = put(buf, at, area.y, &text[..text.find(' ').unwrap_or(0)], bg.fg(TRACE));
+            let rest = &text[text.find(' ').unwrap_or(0)..];
+            let (t, b) = rest.split_once(" \u{00b7} ").map_or((rest, None), |(t, b)| (t, Some(b)));
+            let at = put(buf, at, area.y, t, bg.fg(TEXT));
+            let at = match b {
+                Some(b) => {
+                    let at = put(buf, at, area.y, " \u{00b7} ", bg.fg(DIM));
+                    put(buf, at, area.y, b, bg.fg(DIM).add_modifier(Modifier::ITALIC))
+                }
+                None => at,
+            };
+            put(buf, at, area.y, " ", bg);
+        }
+    }
 }
 
 /// One row of Braille waveform across `area`.

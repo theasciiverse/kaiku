@@ -6,6 +6,7 @@ mod input;
 mod music;
 mod pad;
 mod render;
+mod songs;
 
 use game::Game;
 use input::Input;
@@ -186,6 +187,7 @@ fn run(terminal: &mut DefaultTerminal, kitty: bool) -> io::Result<()> {
             pad.feel(cue);
         }
         audio.music(music::ctrl_for(&game));
+        game.playing = audio.song();
         // a demo's score isn't yours
         if game.finished() && game.record && !saved && demo.is_none() {
             highscore::save(game.best);

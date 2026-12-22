@@ -28,6 +28,7 @@ BUILT ON
 
 Ratatui · crossterm
 gilrs · rodio
+xmrs · xmrsplayer
 the Asciiverse games
 Entity and Ceres
 

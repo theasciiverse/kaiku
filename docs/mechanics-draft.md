@@ -130,21 +130,135 @@ Enemy fleets don't carry words; only **power-ups** and **echoes** do.
   | Interceptor | 1 | lines up on your row, flashing (the tell), then dashes |
   | Mine | 2 | drifts with the tunnel; destroyed by anyone, bursts into eight shards |
   | Lancer | 2 | a dotted warning line along its row, then a beam |
+  | Crawler | 2 (where there are walls) | lines of two to four clinging to the ceiling or floor, crawling over the spires, firing aimed shots |
   | Jammer | 2 | never fires; while it's on screen every echo garbles more; shoot it down |
+  | Cruiser | 2 | heavy: holds the right in a slow sweep; fires both turrets at once, then a fan from its prow, turn about; 16 hits; once a sector, twice from sector 4 |
   | Carrier | 3 | capital ship: crosses slowly, fires fans, launches scouts |
+  | Dreadnought | 4 (not in boss sectors) | a battleship a third of the tunnel long: crosses in about 22 s; its six turrets ripple aimed fire down the hull, then a warned beam from its prow; 48 hits; a bomb takes 20 off it; sunk, it leaves two power-ups and a shield cell |
+  | Flagship | 3, 6, 9... | the boss: holds the right and sweeps up and down; rests, then a burst of three aimed shots, a barrage of seven, a warned beam along its row, two launches, round again; faster under a third of its hull |
 
-  Every third sector a carrier **guards the gates** as they open.
-  Each sector runs a little faster than the last.
+  **Boss sectors:** every third sector a fleet's flagship arrives 26 s in,
+  with a bar across the top showing what's left of it. While it lives no
+  other waves come, the pace holds steady, and the gates wait; it falls,
+  leaving three power-ups and two shield cells, and the gates open three
+  seconds later. 80 hits for the first, 30 more for each after. A bomb
+  takes 20 off it, a ram hurts you and not it.
+
+  **Further on the war gets harder:** each sector runs a little faster than
+  the last; the fleets send **veterans** (steel-plated, half again as many
+  hits, firing sooner, leading their shots a little) from sector 2 and
+  **elites** (dark hulls with a hot glint, twice the hits, gunships firing
+  fans, aiming where you're going) from sector 4; waves grow; enemy fire
+  flies faster; and the fleets shoot at you more and at each other less.
+  Seasoned ships pay half as much again in points (elites double), but
+  drop no more than line ships: power-ups are what carry you through. The
+  probe (`probe_survival_per_sector`, 120 seeds, a pilot that weaves, looks
+  ahead for spires, and claims nothing but what it flies into): 183 s in
+  sector 1, 89 s in 2, 65 s in 3, 39 s in 5.
+
+  **Shields:** from sector 2 some ships carry a shield, a ring of Braille
+  dots round the hull that draws itself on as the ship arrives. It soaks up
+  every shot, from you or the other side, until it is shot away (it thins
+  out as it weakens, and glints white when hit); only then does the hull
+  take damage. A bomb strips a shield but leaves the ship inside. Who has
+  one: cruisers, dreadnoughts and carriers always, elites always, veterans
+  two times in five, and from sector 3 a growing share of line gunships,
+  lancers and jammers. A shield holds half the ship's hits (two at least),
+  a tenth more each sector after the second. Flagships come shielded from
+  the second one on (20 more each time).
+
+  **A flagship's parts:** its prow lance (the beam), its gun ports (the
+  bursts and the barrage), its hangar (the launches) and its engines (the
+  sweep up and down the tunnel) can each be shot off. A part takes the hits
+  that land on it (a sixth of the flagship's, eight at least) instead of
+  the hull; it flashes white when hit and blinks red when nearly gone. Shot
+  off, it is charred metal with embers, smoking; that attack stops (without
+  its engines the flagship barely moves), the hull loses a tenth of its
+  hits, and a capsule drops, for 1000 points. The boss bar shows a diamond
+  for each part still working. With every weapon gone the hull only fires a
+  plain shot now and then.
+
+  **Clearing the air:** sinking a big ship (carrier, cruiser, dreadnought,
+  flagship) breaks every enemy shot in the air into sparks: 10 points each,
+  and a hundredth of a shield each, a fifth of the bar at most.
+
+  **Wall crawlers** (from sector 2, only where there are walls): small
+  legged things in lines of two to four, clinging to the ceiling or the
+  floor and crawling along it a little faster than the tunnel, up and over
+  the spires. Two hits each; they fire an aimed shot every few seconds.
+
+  **The big ships** (carrier, cruiser, dreadnought, flagship) can't be
+  rammed: their hulls are solid. Flying into one costs a ram's worth of
+  shield and shoves you out to the nearer open side. Once hit, a line of
+  dots over the hull shows what's left of it, going red as it empties.
+  Never two at once. Measured with the autopilot in sector 4 (40 seeds): a
+  cruiser costs no more than the traffic around it; a dreadnought makes
+  its 22 s about 1.7 times as dangerous, and it sinks one in seven.
 - **Tunnel walls:** from sector 2 the tunnel has walls of rock, ice or the
-  war's wreckage, at most a cell and a half deep. Scraping one costs a
-  little shield and pushes you off.
+  war's wreckage, rough at the edge, reaching in up to a tenth of the field
+  in sector 2 and 1.5% more each sector, 18% at most, so the passage
+  narrows as you go. From sector 4 about one sector in five is open space
+  with no walls at all, a breather. Scraping a wall costs a little shield
+  and pushes you off. Rock stops shots, everyone's.
+- **Spires:** from sector 2 the walls reach in too: lumpy, lopsided
+  stalactites and stalagmites in rock, clusters of icicles in ice, broken
+  girders in the wreckage. Each keeps its shape as it scrolls past (it is
+  built on the tunnel's own pixel grid). Each 64-dot stretch of tunnel may
+  hold one, from the top or the bottom; 35% of stretches in sector 2, 8%
+  more each sector up to 70%. A spire reaches out past the wall by a fifth
+  of the field at first, 28% at most; beside one there is always more than
+  a third of the field open. Flying into the side of a spire pushes you
+  back along the tunnel (never out to its tip), at a scrape's cost.
 - **Drops:** ships you shoot down sometimes leave a power-up (a pulsing
   diamond) or a shield cell (a small cyan cross: one segment of the ten
   back), collected by flying into them. Bigger ships leave more; a carrier
   always leaves both. *(Rates tuned by probe, still to playtest.)*
-- **Power-ups:** spread shot, rapid fire, a shield refill, smart bombs
-  (Enter; up to three), an escort drone, and slow time. Losing a life costs
-  only the newest weapon power-up.
+- **Fighting for power-ups:** the more you carry, the less comes. Each
+  weapon power-up held (a level counting once) makes pods come 45% more
+  slowly and kills 70% less likely to leave one. Pods are caught in the
+  crossfire: anyone's shot cracks them, and a pod shot apart is lost.
+  Veteran and elite ships take any power-up they fly over, including the
+  one just knocked off your ship.
+- **The armory:** ships you shoot down leave amber capsules (a scout one
+  time in thirty, a jammer three in ten, a cruiser or carrier one, a
+  dreadnought two, a flagship three, and one for every part shot off it;
+  fewer the more you carry). You hold up to eight, shown on the armory's
+  border. Under every power-up's picture in the panel is the word that buys
+  it and its price: fork (spread) 2, rush (rapid) 2, wall (shield) 3, nova
+  (bomb) 2, duo (drone) 3, slow 2, beam (laser) 4, hunt (missiles) 4, pull
+  (magnet) 2, one more for every three power-ups held. Words you can afford
+  glow; type one to buy it. Echoes and pods have first claim on a letter,
+  and new pods never start with a letter the armory could sell.
+  Measured with the autopilot (it types, claims, catches and shops; 30
+  seeds, five minutes from sector 1): it carries 3.9 on average (5.2 before
+  the fight for power-ups, 3.1 with it but no armory), holds four after
+  about two minutes, and loses 0.20 lives a minute.
+- **The drive:** the more you carry, the faster it all goes. The drive
+  follows what's held (eight weapon power-ups for the full drive), easing
+  in and out at about a third a second; at full drive the tunnel runs half
+  as fast again (and the waves come and the gates arrive that much sooner)
+  and the war's ships and their fire move 35% quicker.
+- **Power-ups:** spread shot (three shots, then five), rapid fire, a
+  shield refill with a barrier (below), smart bombs (Enter; up to three), escort drones (one above,
+  then one below), slow time, laser (heavy bolts that fly on through a
+  kill), homing missiles (a pair from the wings while firing) and a magnet
+  (drops fly to the ship). The ship wears what it carries: swept wings,
+  twin barrels, a long laser nose, missile racks, magnet horns.
+- **Barrier:** a shield power-up raises a barrier round the ship for six
+  seconds: a ring of Braille dots that draws itself round dot by dot, then
+  holds, and blinks all over for its last second and a half before it goes.
+  Nothing gets through while it lasts.
+- **Wear:** every 0.35 of a shield's damage (a bullet and a half, or a
+  ram) knocks the newest weapon power-up loose, and so does a lost life. It tumbles off ahead and drifts
+  back with the tunnel: fly into it to catch it again.
+- **Pace:** the tunnel cruises, rushes (stars and walls race, the war comes
+  faster and thicker, the gates come sooner) and drifts slow, in stretches
+  of several seconds.
+- **Rift maws** (from sector 2, most sectors, once): a creature of neither
+  side whose pull drags the ship toward its core. Swallowed, space folds:
+  the ship is flung about twelve seconds ahead along the sector, safe while
+  it lasts, past part of the war but with less time before the gates. Ten
+  hits (or a bomb) kill it.
 - **End-of-sector docking** *(later)*: a portal approach that re-arms you if
   you hit it cleanly.
 - **End of a run:** a summary of score and best, sectors and detours, kills

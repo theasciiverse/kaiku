@@ -1,4 +1,9 @@
-//! Sound, all synthesised here; Kaiku ships no audio files.
+//! Sound: effects synthesised here, and the sectors' songs.
+//!
+//! While a song plays, the musical effects (shots, kills, typed letters,
+//! decoded echoes, pick-ups) are handed to it: they sound on the song's own
+//! instruments, in its key and on its rows (`music::deck`). The rest, and
+//! all of them without a song, are synthesised here.
 //!
 //! Each cue is written as a short row of steps (a pitch, a waveform and a
 //! volume) played at a fixed speed, in the manner of Ceres's effects. The
@@ -84,10 +89,26 @@ mod synth {
             Cue::Home => (0.18, vec![fade(notes(&[60.0, 64.0, 67.0, 72.0, 76.0, 79.0, 84.0], Tri, 0.4, 1), 0.6)]),
             Cue::Typewriter => (0.004, vec![vec![(100.0, Noise, 0.25), (100.0, Noise, 0.08)]]),
             Cue::Repaired => (0.04, vec![fade(notes(&[76.0, 83.0], Square, 0.35, 2), 0.5)]),
+            Cue::Rush => (0.02, vec![fade(slide(40.0, 80.0, 30, Noise, 0.35, 0.0), 0.6), fade(slide(52.0, 76.0, 30, Tri, 0.25, 0.0), 0.6)]),
+            Cue::Rift => (0.03, vec![fade(slide(38.0, 31.0, 40, Saw, 0.3, 0.4), 0.6), fade(slide(57.0, 50.0, 40, Pulse, 0.12, 0.3), 0.6)]),
+            Cue::Warp => (0.02, vec![fade(slide(30.0, 100.0, 60, Tri, 0.35, 0.5), 0.7), fade(slide(30.0, 90.0, 60, Noise, 0.3, 0.0), 0.7)]),
+            Cue::Boss => (0.05, vec![fade(notes(&[38.0, 38.0, 41.0, 37.0], Saw, 0.45, 3), 0.7), fade(notes(&[26.0], Square, 0.35, 12), 0.7)]),
+            Cue::BossDown => (0.03, vec![fade(slide(60.0, 20.0, 50, Noise, 0.9, 0.0), 0.5), fade(notes(&[72.0, 76.0, 79.0, 84.0, 91.0], Square, 0.35, 3), 0.6)]),
+            Cue::PowerLost => (0.04, vec![fade(notes(&[79.0, 74.0, 67.0], Square, 0.3, 1), 0.5)]),
+            // glass going: a bright fall, and a hiss
+            Cue::ShieldBreak => (0.014, vec![slide(98.0, 70.0, 14, Tri, 0.45, 0.0), slide(90.0, 60.0, 10, Noise, 0.35, 0.0)]),
+            // the barrier drawing round the ship: a rising shimmer
+            Cue::Barrier => (0.02, vec![slide(64.0, 92.0, 24, Pulse, 0.25, 0.1), slide(76.0, 100.0, 24, Tri, 0.2, 0.0)]),
+            // a coin in the slot
+            Cue::Capsule => (0.02, vec![fade(notes(&[88.0, 95.0], Square, 0.22, 1), 0.4)]),
+            // the till: capsules spent, the power-up fitted
+            Cue::Bought => (0.03, vec![fade(notes(&[67.0, 71.0, 74.0, 79.0], Square, 0.3, 1), 0.5), fade(notes(&[55.0], Tri, 0.3, 4), 0.5)]),
+            // the air clearing: a sweep up and a shimmer
+            Cue::Cancel => (0.02, vec![fade(slide(60.0, 96.0, 30, Tri, 0.35, 0.2), 0.6), fade(slide(72.0, 108.0, 30, Pulse, 0.15, 0.0), 0.6)]),
         }
     }
 
-    pub const ALL: [Cue; 26] = [
+    pub const ALL: [Cue; 37] = [
         Cue::Cell,
         Cue::Shot,
         Cue::Kill,
@@ -114,6 +135,17 @@ mod synth {
         Cue::Home,
         Cue::Typewriter,
         Cue::Repaired,
+        Cue::Rush,
+        Cue::Rift,
+        Cue::Warp,
+        Cue::PowerLost,
+        Cue::Boss,
+        Cue::BossDown,
+        Cue::ShieldBreak,
+        Cue::Barrier,
+        Cue::Capsule,
+        Cue::Bought,
+        Cue::Cancel,
     ];
 
     /// A cue's samples, mono, at `SR`.
@@ -190,6 +222,9 @@ pub struct Audio {
     /// when the last shot sounded: the gun fires faster than it should be heard
     #[cfg(feature = "sound")]
     last_shot: Option<std::time::Instant>,
+    /// the effects the song plays
+    #[cfg(feature = "sound")]
+    songs: std::sync::Arc<crate::music::deck::Shared>,
     pub muted: bool,
 }
 
@@ -217,13 +252,27 @@ impl Audio {
             } else {
                 Default::default()
             };
+            let songs = std::sync::Arc::new(crate::music::deck::Shared::default());
             if let Some(s) = &sink {
-                s.mixer().add(rodio::Source::amplify(crate::music::Band::new(music.clone()), 0.5));
+                crate::music::deck::preload();
+                let band = crate::music::Band::new(music.clone()).with_songs(songs.clone());
+                s.mixer().add(rodio::Source::amplify(band, 0.5));
             }
-            Audio { music, no_music, sink, bank, last_shot: None, muted }
+            Audio { music, no_music, sink, bank, last_shot: None, songs, muted }
         }
         #[cfg(not(feature = "sound"))]
-        Audio { music, no_music, muted }
+        Audio { music, no_music, muted}
+    }
+
+    /// The song playing now, as its index in `songs::SONGS`.
+    pub fn song(&self) -> Option<u16> {
+        #[cfg(feature = "sound")]
+        {
+            let n = self.songs.now.load(std::sync::atomic::Ordering::Relaxed);
+            (n > 0).then(|| (n - 1) as u16)
+        }
+        #[cfg(not(feature = "sound"))]
+        None
     }
 
     /// Steers the music for this frame.
@@ -248,6 +297,9 @@ impl Audio {
                     return;
                 }
                 self.last_shot = Some(now);
+            }
+            if self.songs.offer(cue) {
+                return;
             }
             let (Some(sink), Some(b)) = (&self.sink, self.bank.get(&cue)) else { return };
             sink.mixer().add(b.clone().amplify(0.35));

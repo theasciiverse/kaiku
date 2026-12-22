@@ -62,6 +62,36 @@ too, so one player can do it all. Only SDL-mapped pads are used;
   don't shoot it. The words walk the keyboard row by row as you go. Ships you
   shoot down sometimes leave one behind too (a small glowing diamond, no
   word): fly into it. Bigger ships drop more often; carriers always do.
+  Nine kinds: spread shot and drones go up to a second level, plus rapid
+  fire, laser, homing missiles, a magnet for drops, shield, smart bombs and
+  slow time; up to four drones, which fly with your weapons. The ship wears
+  what it carries, and a shield raises a barrier of dots round it for a
+  while. Hits wear power-ups off, the newest first: it tumbles away, and you
+  can fly into it to catch it again, if a veteran ship doesn't take it
+  first. The more you carry, the fewer come, and the faster it all goes.
+- **Shields:** further on, ships come with a ring of dots round them that
+  you have to shoot away before the hull takes a hit.
+- **Spires** reach in from the walls from sector 2: stalactites,
+  stalagmites, icicles and girders to fly round, and the tunnel narrows
+  sector by sector. Rock stops shots. Some sectors are open space.
+- **Wall crawlers** creep along the ceiling and floor and fire up at you.
+- **The armory:** ships you shoot down leave capsules; type a power-up's
+  word in the armory panel to buy it.
+- **Flagships** lose their lance, guns, hangar and engines one by one as
+  you shoot them off, and sinking any big ship clears the enemy fire in the
+  air.
+- **The pace** changes: cruising, rushes where the tunnel races and the war
+  comes thicker, and slow drifts. A rush brings the gates sooner.
+- **Big warships:** heavy cruisers with turrets above and below, and from
+  sector 4 dreadnoughts, battleships a third of the tunnel long that ripple
+  fire down their hulls and beam from the prow. Their hulls are solid: slip
+  past, or sink one for its haul.
+- **Boss sectors:** every third sector a fleet's flagship comes, and the
+  gates wait until it falls. Further on the fleets send veterans and elites,
+  so you'll want your power-ups.
+- **Rift maws** (from sector 2) pull at your ship; let one swallow you and
+  space folds, flinging you ahead along the sector. Shoot it down to stay
+  in control.
 - **The war:** two sides fighting each other as much as you. Watch for the
   interceptor's flash, the lancer's warning line, and the jammer that
   scrambles your echoes.
@@ -80,6 +110,15 @@ game plays itself; any key quits), `--credits`, `--mute`, `--no-music`.
 - **Inspired by:** ZType, Typespeed, and *Gates of Zendocon* (Epyx, 1989),
   whose worlds are linked by gates. Homage only: no names, code or art taken.
 - **Input:** the held-key layer is adapted from Asciiverse's Entity.
+- **Music:** a tracker song plays under each sector: 40 songs by Zalza
+  (*Back to the chipland*), Drozerix, K. Jose, Pip Malt, CHiPs, SoulDragon,
+  Andreas Viklund, fisk0, null1024 and Djego Flochs, under CC BY, CC BY-SA,
+  CC0 or in the public domain, and two of Kaiku's own made from its theme.
+  Every song, its license and its source: [data/music/MUSIC.md](data/music/MUSIC.md)
+  (shipped beside the game as MUSIC.md).
+- **Song player:** [xmrs and xmrsplayer](https://codeberg.org/sbechet/xmrsplayer)
+  by Sebastien Bechet (MIT); Kaiku carries xmrsplayer with a tempo control
+  added (`vendor/xmrsplayer/KAIKU.md`).
 
 Design notes are in `CLAUDE.md` and `docs/`.
 

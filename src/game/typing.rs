@@ -4,7 +4,7 @@
 //! with the target, so dropping a lock never throws work away.
 
 use super::echo::{Echo, EchoState};
-use super::powerup::Pod;
+use super::powerup::{Pod, Shelf, SHELF_ID};
 
 /// Something the player can type out: an echo or a power-up pod.
 pub trait Target {
@@ -62,6 +62,32 @@ impl Target for Pod {
     }
     fn finished(&self) -> bool {
         self.claimed()
+    }
+    fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+    }
+}
+
+impl Target for Shelf {
+    fn id(&self) -> u32 {
+        SHELF_ID + self.kind.index() as u32
+    }
+    fn live(&self) -> bool {
+        self.open
+    }
+    fn next_letter(&self) -> Option<char> {
+        Shelf::next_letter(self)
+    }
+    /// behind everything on the field: a letter goes to the shelf only when
+    /// nothing out there wants it
+    fn x(&self) -> f32 {
+        1e6
+    }
+    fn feed(&mut self, c: char) -> bool {
+        self.key(c)
+    }
+    fn finished(&self) -> bool {
+        self.progress >= self.word().len()
     }
     fn set_locked(&mut self, locked: bool) {
         self.locked = locked;

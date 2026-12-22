@@ -100,7 +100,8 @@ Gamepad support (on by default, via gilrs) needs `pkg-config` and
 
 ```
 cargo run --release                     # play
-cargo run --release -- --sector 3       # straight into sector 3 (carriers, lancers, jammers)
+cargo run --release -- --sector 3       # straight into sector 3 (carriers, lancers, jammers; a boss sector)
+cargo run --release -- --sector 4       # sector 4: dreadnoughts and elites
 cargo run --release -- --skip-intro     # straight into sector 1
 cargo run --release -- --demo           # the game plays itself (attract mode, preview recordings)
 KAIKU_INPUT=latch cargo run --release   # latched keys, for terminals where timing feels wrong
@@ -108,6 +109,14 @@ RUST_LOG=debug cargo run --release 2>kaiku.log
 cargo test
 KAIKU_PRINT=1 cargo test a_frame -- --nocapture   # print a headless frame
 cargo test --release probe -- --ignored --nocapture   # difficulty probe: naive-pilot survival per sector
+cargo test --release autopilot_survey -- --ignored --nocapture   # what the autopilot carries, how soon, lives lost a minute
+cargo test --release song_survey -- --ignored --nocapture   # measure the songs (after adding one to src/songs.rs)
+cargo test --release compose_songs -- --ignored            # write Kaiku's own songs (src/songs/compose.rs)
+cargo test write_music_md -- --ignored                     # write data/music/MUSIC.md from the song list
+KAIKU_SONG=zalza-rush.xm cargo test --release song_demo -- --ignored   # a minute of a song with play over it, to a WAV
 ```
+
+Songs live in `data/music/` and are listed in `src/songs.rs`; the deck that
+plays them under the sectors is `src/music/deck.rs`.
 
 Plan and milestones: `docs/code-plan.md`. Mechanics: `docs/mechanics-draft.md`.

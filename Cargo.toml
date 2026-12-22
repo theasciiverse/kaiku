@@ -1,6 +1,6 @@
 [package]
 name = "kaiku"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 license = "MIT"
 description = "Kaiku: Echoes Home, a sideways typing shmup for the terminal (Asciiverse)"
@@ -11,13 +11,21 @@ log = "0.4"
 env_logger = "0.11"
 gilrs = { version = "0.11", optional = true, default-features = false, features = ["xinput"] }
 rodio = { version = "0.22", default-features = false, features = ["playback"], optional = true }
+# tracker music: MOD, XM, S3M and IT, played in the game
+xmrs = { version = "0.15", optional = true, features = ["float-helpers"] }
+xmrsplayer = { version = "0.15", optional = true }
 
 [features]
-# gamepads are first-class in Asciiverse, and the sound is synthesised in the
-# game; build without either with --no-default-features
+# gamepads are first-class in Asciiverse, and the sound is made in the game
+# (synthesised, and tracker songs); build without either with
+# --no-default-features
 default = ["gamepad", "sound"]
 gamepad = ["dep:gilrs"]
-sound = ["dep:rodio"]
+sound = ["dep:rodio", "dep:xmrs", "dep:xmrsplayer"]
 
 [profile.release]
 debug = 1
+
+# xmrsplayer with a tempo control (vendor/xmrsplayer/KAIKU.md)
+[patch.crates-io]
+xmrsplayer = { path = "vendor/xmrsplayer" }

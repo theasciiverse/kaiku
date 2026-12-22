@@ -1,5 +1,5 @@
 //! The bottom panel: the receiver, where long echoes and ship-to-ship messages
-//! are decoded, and the power-up illustrations.
+//! are decoded, and the armory: the power-ups, and the words that buy them.
 
 use super::canvas::Canvas;
 use super::chrome;
@@ -7,6 +7,7 @@ use super::echoes;
 use crate::game::cockpit::Step;
 use crate::game::echo::{EchoState, Verdict};
 use crate::game::sector::Phase;
+use crate::game::powerup::CAPSULES;
 use crate::game::{Game, State};
 
 /// What the receiver hears on arrival.
@@ -115,22 +116,66 @@ fn statics(buf: &mut Buffer, x: u16, y: u16, end: u16, tick: u64) {
     }
 }
 
-/// The power-up box: every power-up's illustration, dim unless the ship has it.
-pub fn powerups(buf: &mut Buffer, area: Rect, owned: &[bool], tick: u64) {
+/// The armory: every power-up's illustration, lit if the ship has it, and
+/// under it the word that buys it and its price. Words you can afford glow
+/// amber, with the letters typed so far in white; capsules held show on the
+/// border.
+pub fn powerups(buf: &mut Buffer, area: Rect, game: &Game) {
     chrome::clear(buf, area);
-    chrome::titled(buf, area, "power-ups");
+    chrome::titled(buf, area, "armory");
     let inner = chrome::inner(area);
     if inner.height < 2 {
         return;
     }
-    let mut canvas = Canvas::new(inner.width, inner.height);
+    let owned = game.powers.owned();
+    let tick = game.tick;
+    let mut canvas = Canvas::new(inner.width, 2);
     for (i, (_, art)) in sprites::POWERUPS.iter().enumerate() {
-        let x = 1 + i as i32 * 6;
-        if x + 5 > inner.width as i32 {
+        let x = 1 + i as i32 * 5;
+        if x + 4 > inner.width as i32 {
             break;
         }
         let fade = if owned.get(i).copied().unwrap_or(false) { 0.0 } else { 0.72 };
         sprites::draw_faded(&mut canvas, art, x, 0, tick, fade);
     }
-    canvas.blit(buf, inner, CHROME_BG);
+    canvas.blit(buf, Rect { height: 2, ..inner }, CHROME_BG);
+    // capsules held, on the top border's right
+    let pips: String = (0..CAPSULES).map(|k| if k < game.capsules { '◆' } else { '◇' }).collect();
+    let px = area.right().saturating_sub(CAPSULES as u16 + 3);
+    if px > area.x + 16 {
+        let amber = palette::rgb(sprites::AMBER);
+        chrome::text(buf, px, area.y, &pips, Style::default().fg(amber).bg(CHROME_BG));
+    }
+    if inner.height < 3 {
+        return;
+    }
+    let y = inner.y + 2;
+    for (i, s) in game.shelf.iter().enumerate() {
+        let x = inner.x + 1 + i as u16 * 5;
+        if x + 4 > inner.right() {
+            break;
+        }
+        let price = game.price(s);
+        let affordable = game.capsules >= price;
+        let lit = palette::rgb(sprites::AMBER);
+        let cells: Vec<(char, Style)> = s
+            .word()
+            .chars()
+            .enumerate()
+            .map(|(k, c)| {
+                let fg = match () {
+                    _ if !affordable => TRACE,
+                    _ if k < s.progress => Color::White,
+                    _ => lit,
+                };
+                let style = Style::default().fg(fg).bg(CHROME_BG);
+                (c, if affordable { style.add_modifier(Modifier::BOLD) } else { style })
+            })
+            .chain(std::iter::once((SUPERSCRIPT[price as usize % 10], Style::default().fg(if affordable { DIM } else { TRACE }).bg(CHROME_BG))))
+            .collect();
+        echoes::put_cells(buf, x as i32, y, &cells, inner);
+    }
 }
+
+/// Prices as superscript digits, tucked after each word.
+const SUPERSCRIPT: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];

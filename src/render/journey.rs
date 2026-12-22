@@ -170,7 +170,12 @@ pub fn credits(canvas: &mut Canvas, buf: &mut Buffer, play: Rect, game: &Game) {
     }
     canvas.blit(buf, play, palette::SPACE);
     const ROLL: f32 = 2.2; // rows a second
-    let lines: Vec<&str> = include_str!("../../data/credits.txt").trim_end().lines().collect();
+                           // the music's credits go in before what the game is built on
+    let mut lines: Vec<String> = include_str!("../../data/credits.txt").trim_end().lines().map(String::from).collect();
+    let at = lines.iter().position(|l| l == "BUILT ON").unwrap_or(lines.len());
+    let mut music = crate::songs::credit_lines();
+    music.extend([String::new(), String::new()]);
+    lines.splice(at..at, music);
     // they roll up until the last line rests just above the middle, and stay
     let (h, n) = (play.height as i32, lines.len() as i32);
     let rest = h - (h / 2 - 1) + n - 1;

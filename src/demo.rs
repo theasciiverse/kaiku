@@ -1,9 +1,10 @@
 //! `--demo`: the game plays itself, for an attract screen and the catalog's
 //! preview recording. The autopilot plays fair: no invulnerability, and it
 //! never peeks at which gate is true. It reads the receiver's verdicts as a
-//! player would. It weaves away from fire and beams, keeps off the walls,
-//! picks up drops, holds its fire when a pod is in front of it, types echoes
-//! and pod words at a human pace, and bombs a crowded screen.
+//! player would. It weaves away from fire and beams, slips past big hulls,
+//! keeps off the walls, picks up drops, shoots rift maws from outside their
+//! pull, holds its fire when a pod is in front of it, types echoes and pod
+//! words at a human pace, and bombs a crowded screen.
 
 use crate::game::echo::{EchoState, Verdict};
 use crate::game::sector::Phase;
@@ -61,8 +62,21 @@ impl Autopilot {
                 want = (p.x + 6.0, p.y + 10.0);
             }
         }
+        // a rift maw: line up and shoot it from outside its pull; inside,
+        // back away from it
+        let maw = game.maws.iter().filter(|m| m.x < game.w).min_by(|a, b| a.x.total_cmp(&b.x));
+        if let Some(m) = maw {
+            want.1 = m.y;
+        }
         let mut dy = (want.1 - sy).clamp(-8.0, 8.0) / 8.0;
-        let dx = (want.0 - sx).clamp(-8.0, 8.0) / 8.0;
+        let mut dx = (want.0 - sx).clamp(-8.0, 8.0) / 8.0;
+        if let Some(m) = maw {
+            let near = crate::game::warp::REACH * 0.85;
+            if (m.x - sx).hypot(m.y - sy) < near {
+                dx = -1.0;
+                dy = if m.y > sy { -1.0 } else { 1.0 };
+            }
+        }
         // threats: enemy fire ahead on its row, and beams along it
         let mut danger: Option<f32> = None;
         for s in game.shots.iter().filter(|s| s.owner != Owner::Player) {
@@ -81,6 +95,28 @@ impl Autopilot {
         }
         if let Some(y) = danger {
             dy = if y > sy { -1.0 } else { 1.0 };
+        }
+        // a big hull bearing down on its row: slip past on the roomier side
+        for e in game.enemies.iter().filter(|e| e.kind.big() && e.hp > 0) {
+            let b = e.aabb();
+            if b.x0 - ship.x1 < 40.0 && b.x1 > ship.x0 && b.y0 - 6.0 < ship.y1 && b.y1 + 6.0 > ship.y0 {
+                // the side it's already on, unless that side is too narrow
+                let above = sy < (b.y0 + b.y1) / 2.0;
+                let (room_up, room_down) = (b.y0 > 14.0, game.h - b.y1 > 14.0);
+                dy = if (above && room_up) || !room_down { -1.0 } else { 1.0 };
+            }
+        }
+        // a spire ahead: steer for the gap beside its tip
+        let (mut ahead_top, mut ahead_bottom) = (0.0f32, 0.0f32);
+        for k in 0..10 {
+            let (t, d) = game.terrain.depth(ship.x0 + k as f32 * 4.0);
+            ahead_top = ahead_top.max(t);
+            ahead_bottom = ahead_bottom.max(d);
+        }
+        if ahead_top > game.terrain.wall() + 1.0 && ship.y0 < ahead_top + 4.0 {
+            dy = 1.0;
+        } else if ahead_bottom > game.terrain.wall() + 1.0 && ship.y1 > game.h - ahead_bottom - 4.0 {
+            dy = -1.0;
         }
         // and the walls
         let (top, bottom) = game.terrain.depth(ship.x1);
@@ -105,7 +141,8 @@ impl Autopilot {
         if let Some(id) = game.typing.lock {
             let echo = game.sector.echoes.iter().find(|e| e.id == id).and_then(Target::next_letter);
             let pod = game.pods.iter().find(|p| p.id == id).and_then(Target::next_letter);
-            if let Some(c) = echo.or(pod) {
+            let shelf = game.shelf.iter().find(|s| s.id() == id).and_then(Target::next_letter);
+            if let Some(c) = echo.or(pod).or(shelf) {
                 return Some(c);
             }
         }
@@ -113,6 +150,12 @@ impl Autopilot {
         let pod = game.pods.iter().filter(|p| p.live() && p.x < edge).min_by(|a, b| a.x.total_cmp(&b.x));
         if let Some(p) = pod {
             return Target::next_letter(p);
+        }
+        // shopping: the dearest thing it can afford and hasn't got
+        let owned = game.powers.owned();
+        let buy = game.shelf.iter().filter(|s| game.capsules >= game.price(s) && !owned[s.kind.index()]).max_by_key(|s| s.cost());
+        if let Some(s) = buy {
+            return s.next_letter();
         }
         game.sector.echoes.iter().filter(|e| e.live() && e.x < edge).min_by(|a, b| a.x.total_cmp(&b.x)).and_then(Target::next_letter)
     }
@@ -174,5 +217,48 @@ mod tests {
         println!("ten minutes: {jumps} jumps, {} true, {} echoes, {} kills, score {}, state {:?}", g.stats.true_jumps, g.stats.echoes, g.stats.kills, g.score, g.state);
         assert!(jumps >= 3, "only {jumps} jumps in ten minutes");
         assert!(g.stats.echoes > 0 || jumps > 3);
+    }
+
+    /// Not a check: a survey. The autopilot (which types, claims and
+    /// catches) flies five minutes from sector 1 on 30 seeds: how much does
+    /// it carry, how soon, and how often does it lose a life? Run with
+    /// `cargo test --release autopilot_survey -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn autopilot_survey() {
+        let n = 30;
+        let (mut lost, mut held, mut jumps, mut secs, mut kills, mut to4) = (0, 0.0, 0, 0.0, 0, 0.0);
+        for seed in 0..n {
+            let mut g = Game::new(seed);
+            g.resize(96, 22);
+            g.start_at(1);
+            let mut pilot = Autopilot::default();
+            let mut flown = 0.0;
+            let mut got4 = None;
+            for _ in 0..60 * 60 * 5 {
+                if g.powers.held() >= 4 && got4.is_none() { got4 = Some(flown); }
+                if g.state == State::Flight { flown += 1.0 / 60.0; }
+                let m = pilot.moves(&g);
+                if let Some(c) = m.letter { g.type_letter(c); }
+                if m.dash { g.dash(&m.controls); }
+                if m.enter {
+                    match g.state {
+                        State::Flight => g.bomb(),
+                        State::Map => g.fly_on(),
+                        _ => {}
+                    }
+                }
+                let (lives, before) = (g.ship.lives, g.state);
+                g.update(&m.controls);
+                if g.state == State::Flight { secs += 1.0 / 60.0; held += g.powers.held() as f32 / 60.0; }
+                if g.ship.lives < lives || (before == State::Flight && g.state == State::Over) { lost += 1; }
+                if before == State::Flight && g.state == State::Turn { jumps += 1; }
+                g.cues.clear();
+                if g.state == State::Over { break; }
+            }
+            kills += g.stats.kills;
+            to4 += got4.unwrap_or(flown);
+        }
+        println!("autopilot: {:.0} s flown, {:.1} power-ups held on average, {:.2} lives lost a minute, {:.1} jumps, {:.0} kills a run, {:.0} s to hold four", secs / n as f32, held / secs, lost as f32 / (secs / 60.0), jumps as f32 / n as f32, kills as f32 / n as f32, to4 / n as f32);
     }
 }

@@ -1,0 +1,40 @@
+{
+    // Use IntelliSense to learn about possible attributes.
+    // Hover to view descriptions of existing attributes.
+    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "lldb",
+            "request": "launch",
+            "name": "Debug executable 'cpal_player'",
+            "cargo": {
+                "args": [
+                    "build",
+                    "--features=demo",
+                ],
+            },
+            "args": ["-f","/home/user/Downloads/mod/Future_Crew_and_others_music_modules/SCRAMBLE.MOD"],
+            "cwd": "${workspaceFolder}"
+        },
+        {
+            "type": "lldb",
+            "request": "launch",
+            "name": "Debug executable 'rodio_player'",
+            "cargo": {
+                "args": [
+                    "build",
+                    "--package=xmrsplayer",
+                    "--features=demo",
+                    "--example=rodio_player"
+                ],
+                "filter": {
+                    "name": "rodio_player",
+                    "kind": "example"
+                }
+            },
+            "args": ["-t", "-d", "-f","/home/user/Downloads/test.xm","-p","0","-c","1"],
+            "cwd": "${workspaceFolder}"
+        },
+    ]
+}

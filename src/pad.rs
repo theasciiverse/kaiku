@@ -185,9 +185,14 @@ impl Pad {
             Cue::BigKill => (0.3, 0.2, 110),
             Cue::Beam => (0.2, 0.0, 200),
             Cue::Dash => (0.0, 0.4, 80),
-            Cue::Decoded | Cue::Claimed => (0.15, 0.5, 90),
+            Cue::Decoded | Cue::Claimed | Cue::Bought => (0.15, 0.5, 90),
             Cue::ExtraLife => (0.0, 0.6, 200),
             Cue::Cell => (0.0, 0.25, 50),
+            Cue::Warp => (0.6, 0.9, 600),
+            Cue::Boss => (0.5, 0.2, 500),
+            Cue::ShieldBreak => (0.25, 0.35, 120),
+            Cue::BossDown => (1.0, 0.8, 800),
+            Cue::PowerLost => (0.3, 0.3, 140),
             _ => return,
         };
         self.rumble(strong, weak, ms);
