@@ -3,6 +3,7 @@
 //! the signal ramp, signal meters in the titles, a HUD line.
 
 use super::palette::{self, CHROME_BG, DIM, TEXT, TRACE};
+use crate::game::level::{Level, LEVELS};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -319,4 +320,36 @@ pub fn controls(buf: &mut Buffer, area: Rect, foot: &str) {
     put(buf, x + 3, y + h - 4, two, Style::default().bg(CHROME_BG).fg(palette::rgb(palette::SIGNAL[1])).add_modifier(Modifier::ITALIC));
     let fx = x + (w - foot.chars().count() as u16) / 2;
     put(buf, fx, y + h - 2, foot, Style::default().bg(CHROME_BG).fg(palette::rgb(palette::SIGNAL[2])).add_modifier(Modifier::BOLD));
+}
+
+/// The level card after the controls: the three levels, the chosen one
+/// marked, and how to choose.
+pub fn levels(buf: &mut Buffer, area: Rect, chosen: Level, tick: u64) {
+    let foot = "up/down or c, p, a  ·  enter to fly";
+    let rows: Vec<(Level, String)> = LEVELS.iter().map(|&l| (l, format!("{:<6}  {}", l.name(), l.blurb()))).collect();
+    let inner_w = rows.iter().map(|r| r.1.chars().count() + 4).max().unwrap_or(0).max(foot.chars().count());
+    let w = inner_w as u16 + 6;
+    let h = rows.len() as u16 * 2 + 5;
+    if area.width < w || area.height < h {
+        question(buf, area, &format!("level: {}  ·  c, p, a  ·  enter", chosen.name()));
+        return;
+    }
+    let x = area.x + (area.width - w) / 2;
+    let y = area.y + (area.height - h) / 2;
+    let frame = Rect::new(x, y, w, h);
+    clear(buf, frame);
+    titled(buf, frame, "level");
+    for (i, (l, line)) in rows.iter().enumerate() {
+        let ry = y + 2 + 2 * i as u16;
+        let on = *l == chosen;
+        let style = if on {
+            Style::default().bg(CHROME_BG).fg(palette::rgb(palette::SIGNAL[2])).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().bg(CHROME_BG).fg(DIM)
+        };
+        let mark = if on && (tick / 15).is_multiple_of(2) { "\u{25b8} " } else { "  " };
+        put(buf, x + 3, ry, &format!("{mark}{line}"), style);
+    }
+    let fx = x + (w - foot.chars().count() as u16) / 2;
+    put(buf, fx, y + h - 2, foot, Style::default().bg(CHROME_BG).fg(TEXT));
 }

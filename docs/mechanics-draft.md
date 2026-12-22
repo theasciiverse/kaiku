@@ -265,6 +265,41 @@ Enemy fleets don't carry words; only **power-ups** and **echoes** do.
   and best chain, echoes and pods decoded, typing accuracy, and time. The
   best score is kept between runs.
 
+## Levels
+
+Ace is the war as tuned, for two people: one flies on a gamepad while the
+other types. Alone, typing an echo means taking your hands off the arrows,
+and an ace's war kills a still ship in under a minute. So there are two
+easier levels for one person, chosen on a card after the controls and
+remembered between runs (`src/game/level.rs`):
+
+| | cadet | pilot | ace |
+|---|---|---|---|
+| war speed while typing | 0.3 | 0.55 | 1 |
+| time between waves | 1.5x | 1.2x | 1x |
+| waves sized and seasoned as | 3 sectors back | 1 back | the sector |
+| time between enemy shots | 1.8x | 1.35x | 1x |
+| enemy shot speed | 0.7x | 0.85x | 1x |
+| damage taken | 0.6x | 0.8x | 1x |
+| lives | 5 | 4 | 3 |
+| shield recharge, after 4 s untouched | 1.5% a second | 0.7% a second | none |
+| other power-ups turned shields | 30% | 15% | none |
+
+The war slows for 1.6 s after each letter typed (a miss doesn't count),
+easing back to full speed over the last half second. What comes (the kinds
+of enemy, big ships, flagships) is still the sector's; only how many, how
+seasoned and how fierce changes. An empty shield doesn't recharge: the
+next hit still costs a life.
+
+Measured (`level_probe`: one person alone, flying 5 s and then typing 4 s
+with hands off the arrows, still firing; seconds survived, capped at 300):
+
+| | sector 1 | 2 | 3 | 5 |
+|---|---|---|---|---|
+| cadet | 300 | 287 | 288 | 230 |
+| pilot | 207 | 150 | 141 | 68 |
+| ace | 46 | 45 | 40 | 32 |
+
 ## The route home
 
 - **Shape:** a route graph that branches and rejoins, always moving forward.

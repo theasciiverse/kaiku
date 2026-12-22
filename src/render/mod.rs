@@ -388,7 +388,7 @@ fn summary(buf: &mut ratatui::buffer::Buffer, area: Rect, game: &Game, title: &s
     let best = if game.record { format!("{:07}  new best", game.best) } else { format!("{:07}", game.best) };
     let time = format!("{}:{:02}", s.seconds as u32 / 60, s.seconds as u32 % 60);
     let lines = [
-        ("score".to_string(), format!("{:07}", game.score)),
+        ("score".to_string(), format!("{:07}  ·  {}", game.score, game.level.name())),
         ("best".to_string(), best),
         ("sectors".to_string(), format!("{}  ·  {} true, {} detours", s.sectors, s.true_jumps, s.false_jumps)),
         ("kills".to_string(), format!("{}  ·  best chain {}", s.kills, game.chain.best)),
@@ -915,6 +915,9 @@ mod tests {
         game.intro_key();
         assert!(frame(&game, 100, 30).contains("CONTROLS"), "then the controls card");
         game.intro_key();
+        let card = frame(&game, 100, 30);
+        assert!(card.contains("LEVEL") && card.contains("cadet") && card.contains("ace"), "then the level card:\n{card}");
+        game.intro_key();
         assert_eq!(game.state, State::Cockpit, "then the cockpit");
     }
 
@@ -924,6 +927,7 @@ mod tests {
         let play = play_area(Rect::new(0, 0, 100, 30));
         game.resize(play.width, play.height);
         game.start_intro();
+        game.intro_key();
         game.intro_key();
         game.intro_key();
         game.intro_key();
@@ -1053,6 +1057,8 @@ mod tests {
             let play = play_area(Rect::new(0, 0, w, h));
             game.resize(play.width, play.height);
             game.start_intro();
+            frame(&game, w, h);
+            game.intro_key();
             frame(&game, w, h);
             game.intro_key();
             frame(&game, w, h);

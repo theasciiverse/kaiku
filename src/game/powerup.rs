@@ -591,6 +591,16 @@ impl Drop {
         Some(Drop::at(Loot::Power(kind.map_or(PowerUp::Shield, |k| k.0)), x, y))
     }
 
+    /// `roll`, on a level where a power-up that isn't a shield comes as one
+    /// by chance `shields`.
+    pub fn roll_for(shields: f32, chance: f32, x: f32, y: f32, rng: &mut Rng) -> Option<Drop> {
+        let mut d = Drop::roll(chance, x, y, rng)?;
+        if shields > 0.0 && matches!(d.kind, Loot::Power(k) if k != PowerUp::Shield) && rng.unit() < shields {
+            d.kind = Loot::Power(PowerUp::Shield);
+        }
+        Some(d)
+    }
+
     /// A capsule for the armory, where a ship died.
     pub fn capsule(x: f32, y: f32) -> Drop {
         Drop::at(Loot::Capsule, x, y)

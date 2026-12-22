@@ -67,7 +67,7 @@ pub fn map(canvas: &mut Canvas, buf: &mut Buffer, play: Rect, game: &Game) {
     canvas.blit(buf, play, palette::SPACE);
     let title = Style::default().fg(palette::TEXT).add_modifier(Modifier::BOLD);
     put(buf, play.x + 2, play.y + 1, "ROUTE HOME", title);
-    put(buf, play.x + 14, play.y + 1, &format!("sector {} · {}", game.sector.number, route.here().name), Style::default().fg(palette::DIM));
+    put(buf, play.x + 14, play.y + 1, &format!("sector {} · {} · {}", game.sector.number, route.here().name, game.level.name()), Style::default().fg(palette::DIM));
     for (d, layer) in route.layers.iter().enumerate() {
         for (i, node) in layer.iter().enumerate() {
             let (x, y) = place(area, route, d, i);
@@ -125,6 +125,10 @@ pub fn intro(canvas: &mut Canvas, buf: &mut Buffer, play: Rect, game: &Game) {
     canvas.blit(buf, play, palette::SPACE);
     if game.intro_card {
         super::chrome::controls(buf, play, "PRESS ENTER");
+        return;
+    }
+    if game.level_card {
+        super::chrome::levels(buf, play, game.level, game.tick);
         return;
     }
     let done = game.state_t >= intro::duration();

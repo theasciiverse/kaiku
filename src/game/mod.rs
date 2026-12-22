@@ -9,6 +9,7 @@ pub mod flow;
 pub mod fx;
 pub mod home;
 pub mod intro;
+pub mod level;
 pub mod powerup;
 pub mod rng;
 pub mod route;
@@ -29,6 +30,7 @@ use cue::Cue;
 use enemy::{Action, Enemy, Kind, Rank, Side};
 use flow::{Flow, Pace};
 use fx::{Particle, Tint};
+use level::Level;
 use powerup::{Drop, Loot, Pod, PodSpawner, PowerUp, Powers, Shelf, SHELF_ID};
 use rng::Rng;
 use route::Route;
@@ -84,6 +86,12 @@ const MINE_SHRAPNEL: usize = 8;
 const EXTEND_FIRST: u32 = 30_000;
 const EXTEND_EVERY: u32 = 60_000;
 const MAX_LIVES: u8 = 5;
+/// After a letter typed, the war stays slow this long (on the easier
+/// levels), the last `FOCUS_EASE` of it easing back to full speed.
+const FOCUS_HOLD: f32 = 1.6;
+const FOCUS_EASE: f32 = 0.5;
+/// The easier levels' shield recharges after this long untouched.
+const RECHARGE_AFTER: f32 = 4.0;
 /// Scraping a tunnel wall: a nag, not a bullet.
 const SCRAPE_DAMAGE: f32 = 0.1;
 /// Every this many sectors is a boss sector: a fleet's flagship comes, and
@@ -222,6 +230,19 @@ pub struct Game {
     pub might: f32,
     /// how the ship moved last tick, dots per second: seasoned ships aim ahead of it
     ship_v: (f32, f32),
+    /// how hard the war is; Ace unless chosen
+    pub level: Level,
+    /// after the controls card: the level card, to choose it on
+    pub level_card: bool,
+    /// a level was chosen on the card, for the main loop to remember
+    pub level_picked: bool,
+    /// the arrows' last row on the level card, to step once a press
+    card_dy: f32,
+    /// seconds left of the war slowing after the last letter typed
+    focus: f32,
+    /// seconds since the ship was last hit: the easier levels' shield
+    /// recharges only after a while untouched
+    since_hit: f32,
 }
 
 impl Game {
@@ -277,6 +298,12 @@ impl Game {
             warp: 0.0,
             might: 0.0,
             ship_v: (0.0, 0.0),
+            level: Level::Ace,
+            level_card: false,
+            level_picked: false,
+            card_dy: 0.0,
+            focus: 0.0,
+            since_hit: 0.0,
         }
     }
 
@@ -285,6 +312,7 @@ impl Game {
         let mut g = Game::new(self.rng.next_u64());
         g.best = self.best.max(self.score);
         g.resize_dots(self.w, self.h);
+        g.set_level(self.level);
         *self = g;
         log::info!("restart");
     }
@@ -331,6 +359,13 @@ impl Game {
         self.set_state(State::Flight);
     }
 
+    /// Sets how hard the war is, at the start of a run: the lives it brings.
+    pub fn set_level(&mut self, level: Level) {
+        self.level = level;
+        self.ship.lives = level.tuning().lives;
+        log::info!("level {}", level.name());
+    }
+
     /// Begins with the opening crawl instead of straight in the tunnel.
     pub fn start_intro(&mut self) {
         self.set_state(State::Intro);
@@ -343,14 +378,33 @@ impl Game {
         }
         if self.state_t < intro::duration() {
             self.state_t = intro::duration();
-        } else if !self.intro_card {
+        } else if !self.intro_card && !self.level_card {
             // the story told: now how to fly
             self.intro_card = true;
-        } else {
+        } else if self.intro_card {
+            // then how hard
             self.intro_card = false;
+            self.level_card = true;
+        } else {
+            self.level_card = false;
+            self.level_picked = true;
+            self.set_level(self.level);
             self.cockpit = Some(Cockpit::new(&mut self.rng));
             self.set_state(State::Cockpit);
         }
+    }
+
+    /// A letter during the crawl: on the level card a level's first letter
+    /// chooses it and flies; elsewhere any letter is as Enter.
+    pub fn intro_letter(&mut self, c: char) {
+        if self.state == State::Intro && self.level_card {
+            if let Some(l) = Level::by_letter(c) {
+                self.level = l;
+                self.intro_key();
+            }
+            return;
+        }
+        self.intro_key();
     }
 
     /// Enter in the cockpit: skip the tutorial, straight into the first turn.
@@ -382,6 +436,7 @@ impl Game {
         self.stars = Starfield::new(w, h, &mut self.rng);
         if first {
             self.ship = Ship::new(h);
+            self.ship.lives = self.level.tuning().lives;
         }
         self.ship.clamp(w, h);
         log::info!("field {w}x{h} dots");
@@ -436,6 +491,28 @@ impl Game {
             if c.update(DT) {
                 self.leave_cockpit();
             }
+        }
+        // the level card: up and down step through the levels
+        if self.state == State::Intro && self.level_card {
+            let dy = c.dy.signum();
+            if dy != self.card_dy {
+                if dy < 0.0 {
+                    self.level = self.level.easier();
+                } else if dy > 0.0 {
+                    self.level = self.level.harder();
+                }
+                if dy != 0.0 {
+                    self.cues.push(Cue::Key);
+                }
+            }
+            self.card_dy = dy;
+        }
+        self.focus = (self.focus - DT).max(0.0);
+        let tuning = self.level.tuning();
+        // an empty shield stays empty: the next hit costs a life
+        self.since_hit += DT;
+        if self.state == State::Flight && self.ship.shield > 0.0 && self.since_hit >= RECHARGE_AFTER {
+            self.ship.shield = (self.ship.shield + tuning.recharge * DT).min(1.0);
         }
         self.bomb_t += DT;
         self.powers.tick(DT);
@@ -520,6 +597,9 @@ impl Game {
         }
         // slow time: the war, its fire, echoes and pods all run slow; you don't
         let war_dt = if self.powers.slow > 0.0 { DT * powerup::SLOW_FACTOR } else { DT };
+        // on the easier levels the war slows while you type, easing back in
+        // after the last letter
+        let war_dt = war_dt * self.typing_slow();
         // the ships and their fire move quicker the more the ship carries
         let act_dt = war_dt * self.action();
         // a boss sector: the flagship comes, and while it lives the gates
@@ -545,6 +625,7 @@ impl Game {
             // a rush brings the war thicker, a drift thins it
             if !boss {
                 self.spawner.walls = self.terrain.style != terrain::Style::Open;
+                (self.spawner.gap, self.spawner.back) = (tuning.wave_gap, tuning.sectors_back);
                 self.spawner.update(DT * speed, self.w, self.h, self.sector.number, &mut self.rng, &mut self.enemies);
             }
             match self.flow.update(DT, &mut self.rng) {
@@ -663,11 +744,17 @@ impl Game {
         for e in &mut self.sector.echoes {
             e.jam = jam;
         }
+        for e in &mut self.enemies {
+            e.calm = tuning.fire_gap;
+        }
         if self.state == State::Flight && self.sector.phase == Phase::Flight {
             let taken = self.taken_letters();
             // the more the ship carries, the rarer the pods
             let scarce = 1.0 + POD_SCARCITY * self.powers.held() as f32;
-            if let Some(p) = self.pods_spawner.update(DT / scarce, self.w, self.h, self.sector.number, &taken, &mut self.rng) {
+            if let Some(mut p) = self.pods_spawner.update(DT / scarce, self.w, self.h, self.sector.number, &taken, &mut self.rng) {
+                if tuning.shields > 0.0 && p.kind != PowerUp::Shield && self.rng.unit() < tuning.shields {
+                    p.kind = PowerUp::Shield;
+                }
                 self.pods.push(p);
             }
         }
@@ -708,7 +795,7 @@ impl Game {
             let (cx, cy) = e.aabb().center();
             // a power-up, or failing that perhaps a shield cell, a little apart
             let scarce = 1.0 + DROP_SCARCITY * self.powers.held() as f32;
-            let drop = Drop::roll(e.drop_chance() / scarce, cx, cy, &mut self.rng).or_else(|| Drop::roll_cell(e.kind.cell_chance(), cx, cy, &mut self.rng));
+            let drop = Drop::roll_for(self.level.tuning().shields, e.drop_chance() / scarce, cx, cy, &mut self.rng).or_else(|| Drop::roll_cell(e.kind.cell_chance(), cx, cy, &mut self.rng));
             if let Some(d) = drop {
                 log::debug!("drop {:?} from {:?}", d.kind, e.kind);
                 self.drops.push(d);
@@ -722,7 +809,7 @@ impl Game {
             }
             if e.kind == Kind::Dreadnought {
                 // a dreadnought leaves a second power-up and a cell
-                self.drops.extend(Drop::roll(1.0, cx + 12.0, cy - 6.0, &mut self.rng));
+                self.drops.extend(Drop::roll_for(self.level.tuning().shields, 1.0, cx + 12.0, cy - 6.0, &mut self.rng));
                 self.drops.extend(Drop::roll_cell(1.0, cx + 12.0, cy + 6.0, &mut self.rng));
             }
             if e.kind == Kind::Carrier {
@@ -732,7 +819,7 @@ impl Game {
             if e.kind == Kind::Flagship {
                 // a flagship leaves a haul: power-ups and shield
                 for k in 0..3 {
-                    self.drops.extend(Drop::roll(1.0, cx - 8.0 + 8.0 * k as f32, cy - 8.0 + 8.0 * k as f32, &mut self.rng));
+                    self.drops.extend(Drop::roll_for(self.level.tuning().shields, 1.0, cx - 8.0 + 8.0 * k as f32, cy - 8.0 + 8.0 * k as f32, &mut self.rng));
                 }
                 self.drops.extend(Drop::roll_cell(1.0, cx + 12.0, cy - 6.0, &mut self.rng));
                 self.drops.extend(Drop::roll_cell(1.0, cx + 12.0, cy + 6.0, &mut self.rng));
@@ -840,6 +927,9 @@ impl Game {
         }
         targets.extend(self.shelf.iter_mut().map(|s| s as &mut dyn Target));
         let key = self.typing.key(c, &mut targets);
+        if !matches!(key, Key::Miss | Key::Stray) {
+            self.focus = FOCUS_HOLD;
+        }
         self.stats.keys += 1;
         if matches!(key, Key::Miss | Key::Stray) {
             self.stats.misses += 1;
@@ -1115,6 +1205,14 @@ impl Game {
         self.boss_at = n.is_multiple_of(BOSS_EVERY).then_some(BOSS_AT);
     }
 
+    /// How fast the war runs for the typist: the level's slow while a letter
+    /// was typed lately, easing back over the last `FOCUS_EASE` seconds.
+    pub fn typing_slow(&self) -> f32 {
+        let slow = self.level.tuning().typing_war;
+        let k = (self.focus / FOCUS_EASE).min(1.0);
+        1.0 - (1.0 - slow) * k
+    }
+
     /// The flagship on the field, if one is.
     pub fn flagship(&self) -> Option<&Enemy> {
         self.enemies.iter().find(|e| e.kind == Kind::Flagship && e.hp > 0)
@@ -1140,7 +1238,7 @@ impl Game {
 
     fn shot_speed(&self, e: &Enemy) -> f32 {
         let far = (1.0 + 0.04 * self.sector.number.saturating_sub(1) as f32).min(1.35);
-        ENEMY_SHOT_SPEED * far * (1.0 + 0.1 * e.rank as u8 as f32)
+        ENEMY_SHOT_SPEED * far * (1.0 + 0.1 * e.rank as u8 as f32) * self.level.tuning().shot_speed
     }
 
     /// Swallowed by a maw: space folds and the ship is flung ahead along the
@@ -1289,7 +1387,7 @@ impl Game {
                         self.stats.kills += 1;
                         self.cues.push(Cue::BigKill);
                         fx::burst(&mut self.particles, m.x, m.y, 30, 60.0, Tint::Spark, &mut self.rng);
-                        self.drops.extend(Drop::roll(0.6, m.x, m.y, &mut self.rng));
+                        self.drops.extend(Drop::roll_for(self.level.tuning().shields, 0.6, m.x, m.y, &mut self.rng));
                     } else {
                         fx::burst(&mut self.particles, s.x, s.y, 3, 30.0, Tint::Spark, &mut self.rng);
                     }
@@ -1393,6 +1491,7 @@ impl Game {
     }
 
     fn ship_hit(&mut self, damage: f32) {
+        let damage = damage * self.level.tuning().damage;
         let (cx, cy) = self.ship.center();
         // the barrier: nothing gets through while it lasts
         if self.powers.barrier > 0.0 {
@@ -1403,6 +1502,7 @@ impl Game {
         }
         let hit = self.ship.hit(damage);
         if hit.is_some() {
+            self.since_hit = 0.0;
             self.chain.snap();
         }
         match hit {
@@ -1681,7 +1781,9 @@ mod tests {
         g.intro_key();
         assert!(g.intro_card, "the controls card after the story");
         g.intro_key();
-        assert_eq!(g.state, State::Cockpit);
+        assert!(g.level_card, "then the level card");
+        g.intro_letter('c');
+        assert_eq!((g.state, g.level, g.ship.lives), (State::Cockpit, Level::Cadet, 5), "a level's letter chooses it and flies");
         for c in "reboottunescantheeaglehaslanded".chars() {
             g.type_letter(c);
         }
@@ -1810,6 +1912,7 @@ mod tests {
         g.intro_key();
         g.intro_key();
         g.intro_key();
+        g.intro_key();
         g.skip_cockpit();
         for _ in 0..60 * 60 * 20 {
             g.ship.grace = 1.0;
@@ -1870,6 +1973,51 @@ mod tests {
                 total += t as f32 / 60.0;
             }
             println!("sector {level}: a naive pilot lasts {:.0} s on average", total / SEEDS as f32);
+        }
+    }
+
+    /// Not a check: the levels measured. One person alone flies for 5 s,
+    /// then types for 4 s with their hands off the arrows (still firing,
+    /// the ship drifting as it was), round and round. Reports how long they
+    /// last in each sector at each level.
+    /// `cargo test --release level_probe -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn level_probe_a_solo_typist() {
+        const SEEDS: u64 = 60;
+        for level in level::LEVELS {
+            let mut line = format!("{:<6}", level.name());
+            for number in [1, 2, 3, 5] {
+                let mut total = 0.0;
+                for seed in 0..SEEDS {
+                    let mut g = Game::new(seed);
+                    g.resize(96, 22);
+                    g.set_level(level);
+                    g.sector = Sector::new(number, 0.0, &mut Rng::new(seed));
+                    g.terrain = Terrain::new(number, &mut Rng::new(seed));
+                    let (mut t, mut dy) = (0, 1.0);
+                    while g.state == State::Flight && t < 60 * 60 * 5 {
+                        let typing = t % (60 * 9) >= 60 * 5;
+                        let b = g.ship.aabb();
+                        let (top, bottom) = (0..10).map(|k| g.terrain.depth(b.x0 + k as f32 * 4.0)).fold((0.0f32, 0.0f32), |a, d| (a.0.max(d.0), a.1.max(d.1)));
+                        if (t % 70 == 0) || b.y0 < top + 3.0 || b.y1 > g.h - bottom - 3.0 {
+                            dy = if b.y0 < top + 3.0 { 1.0 } else if b.y1 > g.h - bottom - 3.0 { -1.0 } else { -dy };
+                        }
+                        if typing {
+                            // a letter every quarter second
+                            g.focus = g.focus.max(if t % 15 == 0 { FOCUS_HOLD } else { 0.0 });
+                        }
+                        g.update(&Controls { dx: 0.0, dy: if typing { 0.0 } else { dy }, fire: true });
+                        if g.sector.phase == Phase::Portals {
+                            g.sector = Sector::new(number, 0.0, &mut Rng::new(t as u64));
+                        }
+                        t += 1;
+                    }
+                    total += t as f32 / 60.0;
+                }
+                line += &format!("  sector {number}: {:>3.0} s", total / SEEDS as f32);
+            }
+            println!("{line}");
         }
     }
 
@@ -2020,6 +2168,7 @@ mod tests {
     fn the_stars_hold_still_in_the_cockpit() {
         let mut g = game();
         g.start_intro();
+        g.intro_key();
         g.intro_key();
         g.intro_key();
         g.intro_key();

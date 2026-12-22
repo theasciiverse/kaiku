@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Play
+- Three levels, chosen on a card after the controls (arrows or the first
+  letter, then Enter) and remembered between runs; `--level` sets one.
+  **Ace** is the game as it was, meant for two (one flies on a gamepad,
+  one types). **Pilot** and **cadet** are for one person doing both: after
+  each letter typed the war slows (to 0.55 or 0.3 of its speed) and eases
+  back over a second and a half; waves come less often and are counted
+  from one or three sectors back (smaller, fewer veterans and elites,
+  fewer shields); enemies fire less often and slower; hits take 0.8 or 0.6
+  of the shield; the ship has 4 or 5 lives, and its shield recharges once
+  untouched for 4 s (unless empty); and a power-up that isn't a shield
+  comes as one by a chance of 0.15 or 0.3.
+- The level shows on the route map and in the end-of-run summary.
+
 ## 1.1.0 (2026-12-22)
 
 ### Play

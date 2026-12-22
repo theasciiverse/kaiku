@@ -100,8 +100,16 @@ Terminals with the kitty keyboard protocol (kitty, foot, WezTerm, Ghostty
 and others) give exact key presses and releases. Elsewhere Kaiku reads key
 repeat timing; if held keys feel wrong, try `KAIKU_INPUT=latch`.
 
-Flags: `--skip-intro`, `--sector N` (start in a later sector), `--demo` (the
-game plays itself; any key quits), `--credits`, `--mute`, `--no-music`.
+Three levels, chosen after the controls card and remembered: **cadet**
+and **pilot** are for one person who flies and types alike, and the war
+slows while they type (to a crawl for a cadet), with fewer and gentler
+enemies, a tougher ship that recharges its shield, and more shields about;
+**ace** is the full war, meant for two, one flying on a gamepad while the
+other types.
+
+Flags: `--level cadet|pilot|ace`, `--skip-intro`, `--sector N` (start in a
+later sector), `--demo` (the game plays itself, as an ace; any key quits),
+`--credits`, `--mute`, `--no-music`.
 
 ## Credits and sources
 

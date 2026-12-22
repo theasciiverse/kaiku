@@ -8,6 +8,7 @@ mod pad;
 mod render;
 mod songs;
 
+use game::level::Level;
 use game::Game;
 use input::Input;
 use ratatui::crossterm::event::{self, Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
@@ -54,9 +55,18 @@ fn main() -> io::Result<()> {
 /// Command line: `--sector N` starts straight in sector N (no crawl, no
 /// cockpit), for trying later sectors; `--skip-intro` starts in sector 1;
 /// `--demo` lets the game play itself, from sector 1 unless told otherwise.
+/// `--level cadet|pilot|ace` sets how hard; otherwise it's the one last
+/// chosen (pilot at first), and the demo flies as an ace.
 fn start(game: &mut Game) {
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().position(|a| a == name);
+    let asked = flag("--level").and_then(|i| args.get(i + 1)).and_then(|l| Level::parse(l));
+    let level = match asked {
+        Some(l) => l,
+        None if flag("--demo").is_some() => Level::Ace,
+        None => highscore::load_level().unwrap_or(Level::Pilot),
+    };
+    game.set_level(level);
     if let Some(i) = flag("--sector") {
         let n = args.get(i + 1).and_then(|n| n.parse().ok()).unwrap_or(1);
         game.start_at(n);
@@ -137,9 +147,15 @@ fn run(terminal: &mut DefaultTerminal, kitty: bool) -> io::Result<()> {
             }
             if !input.confirm_quit && !input.help {
                 if game.state == game::State::Intro && (input.bomb || !input.typed.is_empty()) {
-                    game.intro_key();
+                    match input.typed.first() {
+                        Some(&c) if !input.bomb => game.intro_letter(c),
+                        _ => game.intro_key(),
+                    }
                     input.typed.clear();
                     input.bomb = false;
+                }
+                if std::mem::take(&mut game.level_picked) {
+                    highscore::save_level(game.level);
                 }
                 // Enter on the game-over screen flies again
                 if input.bomb {

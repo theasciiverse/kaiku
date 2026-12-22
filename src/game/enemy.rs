@@ -288,6 +288,8 @@ pub struct Enemy {
     stage: u8,
     timer: f32,
     launch_in: f32,
+    /// the easier levels' calm: time between shots and attacks, times this
+    pub calm: f32,
     /// a flagship's parts, each shot off on its own; none for other ships
     pub parts: Vec<Part>,
     /// a crawler on the ceiling (else the floor)
@@ -375,6 +377,7 @@ impl Enemy {
             stage: 0,
             timer: 0.0,
             launch_in: 3.0,
+            calm: 1.0,
             parts: Vec::new(),
             ceiling: false,
         }
@@ -602,7 +605,7 @@ impl Enemy {
                     self.x -= CARRIER_SPEED * dt;
                     self.y = self.base_y + (self.phase + self.age * 0.4).sin() * 3.0;
                 }
-                self.launch_in -= dt;
+                self.launch_in -= dt / self.calm;
                 if self.launch_in <= 0.0 && self.x + sw < w {
                     self.launch_in = rng.range(3.5, 5.0);
                     action = Action::Launch;
@@ -613,7 +616,7 @@ impl Enemy {
                 self.x -= DREAD_SPEED * dt;
                 self.y = self.base_y + (self.phase + self.age * 0.3).sin() * 4.0;
                 if self.x + sw < w {
-                    action = self.dreadnought_attack(dt);
+                    action = self.dreadnought_attack(dt / self.calm);
                 }
             }
             Kind::Flagship => {
@@ -624,7 +627,7 @@ impl Enemy {
                 let sweep = ((h - sh) / 2.0 - 2.0).max(0.0) * drive;
                 self.y = (h - sh) / 2.0 + (self.age * 0.45).sin() * sweep;
                 if self.x + sw < w + 2.0 {
-                    action = self.flagship_attack(dt);
+                    action = self.flagship_attack(dt / self.calm);
                 }
             }
         }
@@ -632,7 +635,7 @@ impl Enemy {
         if action != Action::None {
             return action;
         }
-        self.fire_in -= dt;
+        self.fire_in -= dt / self.calm;
         // only fire once fully on screen; some kinds never do
         let armed = matches!(self.kind, Kind::Scout | Kind::Gunship | Kind::Carrier | Kind::Cruiser | Kind::Crawler);
         if armed && self.fire_in <= 0.0 && self.x + sw < w {

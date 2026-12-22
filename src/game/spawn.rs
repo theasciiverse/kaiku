@@ -90,11 +90,15 @@ pub struct Spawner {
     sent: Vec<Wave>,
     /// the tunnel has walls, for crawlers to crawl on
     pub walls: bool,
+    /// the easier levels: time between waves times this, and the war's size
+    /// and seasoning counted from this many sectors back
+    pub gap: f32,
+    pub back: u32,
 }
 
 impl Default for Spawner {
     fn default() -> Spawner {
-        Spawner { next: 1.5, elapsed: 0.0, sent: Vec::new(), walls: true }
+        Spawner { next: 1.5, elapsed: 0.0, sent: Vec::new(), walls: true, gap: 1.0, back: 0 }
     }
 }
 
@@ -109,7 +113,9 @@ impl Spawner {
         }
         let pace = (self.elapsed / RAMP).min(1.0);
         let faster = (1.0 - 0.06 * level.saturating_sub(1) as f32).max(0.7);
-        self.next = rng.range(2.4, 4.0) * (1.0 - 0.45 * pace) * faster;
+        self.next = rng.range(2.4, 4.0) * (1.0 - 0.45 * pace) * faster * self.gap;
+        // what comes is the sector's; how many, and how seasoned, the level's
+        let war = level.saturating_sub(self.back).max(1);
         let menu: Vec<(Wave, f32)> = WAVES
             .iter()
             .filter(|w| self.sent.iter().filter(|s| *s == *w).count() < w.limit(level))
@@ -130,12 +136,12 @@ impl Spawner {
         self.sent.push(wave);
         log::debug!("wave {wave:?} at {:.0}s", self.elapsed);
         let from = enemies.len();
-        send(wave, w, h, level, rng, enemies);
+        send(wave, w, h, war, rng, enemies);
         // further on, more of them are veterans and elites, and more of
         // them shielded
         for e in &mut enemies[from..] {
-            let ranked = e.clone().ranked(Rank::roll(level, rng));
-            let shield = ranked.shield_for(level, rng);
+            let ranked = e.clone().ranked(Rank::roll(war, rng));
+            let shield = ranked.shield_for(war, rng);
             *e = ranked.shielded(shield);
         }
     }
