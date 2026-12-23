@@ -48,6 +48,53 @@ pub fn put_cells(buf: &mut Buffer, x: i32, y: u16, cells: &[(char, Style)], clip
     }
 }
 
+/// Intercepted signals, the enemy's own words, in their own magenta: over
+/// (or under) the ships that carry them, scrambled far off and clearing as
+/// a ship comes near; and the letters typed back, flying at their ships.
+pub fn signals(buf: &mut Buffer, play: Rect, game: &crate::game::Game) {
+    use crate::game::intercept::clarity;
+    const SIGNAL_RGB: (u8, u8, u8) = (255, 90, 220);
+    let me = game.ship.center();
+    for e in game.enemies.iter().filter(|e| e.hp > 0 && e.x < game.w) {
+        let Some(s) = &e.signal else { continue };
+        if s.done() {
+            continue;
+        }
+        let clear = clarity(me, e.aabb().center());
+        let miss = if s.flash > 0.0 { Some(MISS_BG) } else { None };
+        let cells: Vec<(char, Style)> = s
+            .text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| {
+                let h = (game.tick / 5).wrapping_mul(2_654_435_761).wrapping_add(s.id as u64 * 97 + i as u64 * 7919);
+                let scrambled = ((h >> 5) % 1000) as f32 / 1000.0 >= clear;
+                let (c, style) = match () {
+                    _ if i < s.progress => (ch, Style::default().fg(palette::rgb((255, 225, 250))).add_modifier(Modifier::BOLD)),
+                    _ if scrambled => (GARBLE[(h >> 12) as usize % GARBLE.len()], Style::default().fg(palette::rgb((140, 50, 130)))),
+                    _ if i == s.progress => (ch, Style::default().fg(palette::rgb(SIGNAL_RGB)).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)),
+                    _ => (ch, Style::default().fg(palette::rgb(SIGNAL_RGB))),
+                };
+                (c, miss.map_or(style, |b| style.bg(b)))
+            })
+            .collect();
+        let (w, h) = e.kind.size();
+        let x = play.x as i32 + ((e.x + w / 2.0) / 2.0) as i32 - cells.len() as i32 / 2;
+        let above = (e.y / 4.0) as i32 - 1;
+        let row = if above >= 1 { above } else { ((e.y + h) / 4.0) as i32 + 1 };
+        let y = play.y + row.max(0) as u16;
+        if s.locked {
+            let mark = [('▸', Style::default().fg(palette::rgb(SIGNAL_RGB)).add_modifier(Modifier::BOLD))];
+            put_cells(buf, x - 2, y, &mark, play);
+        }
+        put_cells(buf, x, y, &cells, play);
+    }
+    for l in &game.letters {
+        let cell = [(l.c, Style::default().fg(palette::rgb((255, 160, 240))).add_modifier(Modifier::BOLD))];
+        put_cells(buf, play.x as i32 + (l.x / 2.0) as i32, play.y + (l.y / 4.0) as u16, &cell, play);
+    }
+}
+
 /// The drifting echoes over the play area; the locked one gets a marker.
 pub fn draw(buf: &mut Buffer, play: Rect, echoes: &[Echo], tick: u64) {
     for e in echoes.iter().filter(|e| e.state == EchoState::Drifting) {

@@ -56,6 +56,9 @@ pub fn draw(f: &mut Frame, game: &Game, input: &Input) {
         score: game.score,
         multiplier: game.chain.multiplier(),
         dash: game.ship.dash_cool / crate::game::ship::DASH_COOLDOWN,
+        heat: game.ship.heat,
+        overheated: game.ship.overheated,
+        tick: game.tick,
         note: note.as_deref(),
     };
     chrome::hud(buf, l.hud, &hud);
@@ -147,6 +150,10 @@ fn field(canvas: &mut Canvas, buf: &mut ratatui::buffer::Buffer, play: Rect, bg:
             }
         }
     }
+    // jammers lurk under the rock: drawn before it, their rings after
+    for e in game.enemies.iter().filter(|e| e.kind == Kind::Jammer) {
+        sprites::draw_enemy(canvas, sprites::enemy_art(e.kind), e.side, e.rank, e.flash > 0.0, (px(e.x), px(e.y)), game.tick);
+    }
     walls(canvas, game);
     if game.state == State::Home {
         journey::earth(canvas, game);
@@ -154,8 +161,19 @@ fn field(canvas: &mut Canvas, buf: &mut ratatui::buffer::Buffer, play: Rect, bg:
     for e in &game.enemies {
         // an interceptor lining up flashes: its tell before the dash
         let flash = e.flash > 0.0 || (e.aiming() && (game.tick / 4).is_multiple_of(2));
-        let art = if e.kind == Kind::Crawler { sprites::crawler_art(e.ceiling, (game.tick / 8).is_multiple_of(2)) } else { sprites::enemy_art(e.kind) };
-        sprites::draw_enemy(canvas, art, e.side, e.rank, flash, (px(e.x), px(e.y)), game.tick);
+        before_enemy(canvas, game, e);
+        let (art, flip, (dx, dy)) = look(e, game.tick);
+        // armor is steel, whoever's it is
+        let rank = if e.kind.armored() { e.rank.max(crate::game::enemy::Rank::Veteran) } else { e.rank };
+        if e.kind != Kind::Jammer {
+            let at = (px(e.x) + dx, px(e.y) + dy);
+            if flip {
+                sprites::draw_enemy_flipped(canvas, art, e.side, rank, flash, at, game.tick);
+            } else {
+                sprites::draw_enemy(canvas, art, e.side, rank, flash, at, game.tick);
+            }
+        }
+        after_enemy(canvas, e, game.tick);
         if e.kind == Kind::Jammer {
             jammer_pulse(canvas, e, game.tick);
         }
@@ -173,6 +191,12 @@ fn field(canvas: &mut Canvas, buf: &mut ratatui::buffer::Buffer, play: Rect, bg:
             let (centre, radii) = e.shield_ring();
             sprites::draw_ring(canvas, centre, radii, e.age() / 0.8, e.shield as f32 / e.shield_max.max(1) as f32, c, game.tick);
         }
+    }
+    // ships sunk by their signals, going down in flames
+    for w in &game.wrecks {
+        let (art, _, (dx, dy)) = look(&w.ship, game.tick);
+        let skew = (w.age * 0.9).min(0.8) * if w.vx < 0.0 { -1.0 } else { 1.0 };
+        sprites::draw_charred(canvas, art, (px(w.ship.x) + dx, px(w.ship.y) + dy), skew, game.tick);
     }
     for p in &game.sector.portals {
         echoes::portal(canvas, p, &game.sector, game.tick);
@@ -211,7 +235,24 @@ fn field(canvas: &mut Canvas, buf: &mut ratatui::buffer::Buffer, play: Rect, bg:
     if game.state != State::Over && !blink {
         let speed = game.pace().min(2.4);
         sprites::draw_ship(canvas, &game.powers, speed, px(game.ship.x), px(game.ship.y), game.tick);
+        // a hot gun glows at the muzzle, amber to red
+        let heat = game.ship.heat;
+        if heat > 0.4 {
+            let (nx, ny) = game.ship.nose();
+            let t = ((heat - 0.4) / 0.6).min(1.0);
+            let glow = palette::lerp((255, 190, 60), (255, 50, 30), t);
+            let flicker = game.ship.overheated && (game.tick / 3).is_multiple_of(2);
+            for (dx, dy) in [(0, 0), (1, 0), (0, -1), (0, 1), (2, 0)].into_iter().take(1 + (t * 4.0) as usize) {
+                if !flicker {
+                    canvas.dot(nx as i32 + dx, ny as i32 + dy, palette::rgb(glow));
+                }
+            }
+        }
         barrier(canvas, game);
+    }
+    // pylon pairs' force fields: a crackle, then a shimmering wall
+    for (x, y0, y1, live) in game.fields() {
+        force_field(canvas, x, y0, y1, live, game.tick);
     }
     // lancer beams: a dotted warning line, then the beam, in the enemy-fire red
     for b in game.enemies.iter().filter(|e| e.hp > 0).filter_map(|e| e.beam()) {
@@ -225,6 +266,14 @@ fn field(canvas: &mut Canvas, buf: &mut ratatui::buffer::Buffer, play: Rect, bg:
             }
         }
     }
+    // a lander's missiles trail smoke
+    for s in game.shots.iter().filter(|s| s.owner != Owner::Player && s.bolt == Bolt::Missile) {
+        let len = (s.vx * s.vx + s.vy * s.vy).sqrt().max(1.0);
+        for i in 2..9 {
+            let c = palette::lerp((255, 170, 70), (90, 80, 90), i as f32 / 9.0);
+            canvas.dot((s.x - s.vx / len * i as f32) as i32, (s.y - s.vy / len * i as f32) as i32, palette::rgb(c));
+        }
+    }
     // enemy fire last, as half-block pixels in its own colour: nothing may hide it
     for s in game.shots.iter().filter(|s| s.owner != Owner::Player) {
         canvas.pixel(px(s.x - 1.0), px(s.y - 1.0), palette::ENEMY_SHOT);
@@ -233,6 +282,7 @@ fn field(canvas: &mut Canvas, buf: &mut ratatui::buffer::Buffer, play: Rect, bg:
     if game.state != State::Home {
         echoes::draw(buf, play, &game.sector.echoes, game.tick);
         echoes::pod_words(buf, play, &game.pods);
+        echoes::signals(buf, play, game);
         for p in &game.sector.portals {
             echoes::portal_label(buf, play, p, &game.sector, game.tick);
         }
@@ -368,16 +418,28 @@ fn walls(canvas: &mut Canvas, game: &Game) {
         let (top, bottom) = game.terrain.depth(x as f32 * 2.0 + 1.0);
         ((top / 2.0).ceil() as i32, (bottom / 2.0).ceil() as i32)
     };
-    for x in 0..(game.w / 2.0) as i32 {
-        let ((t, b), (lt, lb), (rt, rb)) = (depth(x), depth(x - 1), depth(x + 1));
-        // the edge catches the light: the wall's face, and a spire's sides
+    // the rock's face catches the light, its rim brightest, darkening into
+    // the body: a bevel that rounds the boulders and shelves
+    let shade = |inside: i32| palette::rgb(match inside {
+        0 => edge,
+        1 => palette::lerp(body, edge, 0.45),
+        2 => palette::lerp(body, edge, 0.2),
+        _ => body,
+    });
+    let cols = (game.w / 2.0) as i32;
+    let depths: Vec<(i32, i32)> = (-3..cols + 3).map(depth).collect();
+    let at = |x: i32| depths[(x + 3) as usize];
+    for x in 0..cols {
+        let (t, b) = at(x);
+        // how far a pixel is inside the rock: from the face below or above
+        // it, and from the face beside it, a few columns either way
         for y in 0..t {
-            let lit = y == t - 1 || y >= lt.min(rt);
-            canvas.pixel(x, y, palette::rgb(if lit { edge } else { body }));
+            let side = (1..=3).find(|&k| at(x - k).0 <= y || at(x + k).0 <= y).unwrap_or(4) - 1;
+            canvas.pixel(x, y, shade((t - 1 - y).min(side)));
         }
         for y in 0..b {
-            let lit = y == b - 1 || y >= lb.min(rb);
-            canvas.pixel(x, rows - 1 - y, palette::rgb(if lit { edge } else { body }));
+            let side = (1..=3).find(|&k| at(x - k).1 <= y || at(x + k).1 <= y).unwrap_or(4) - 1;
+            canvas.pixel(x, rows - 1 - y, shade((b - 1 - y).min(side)));
         }
     }
 }
@@ -398,6 +460,165 @@ fn summary(buf: &mut ratatui::buffer::Buffer, area: Rect, game: &Game, title: &s
     ];
     let foot = if game.state == State::Home { "enter: the credits" } else { "enter: fly again" };
     chrome::summary(buf, area, title, &lines, foot);
+}
+
+/// Which art an enemy wears now, whether upside down, and how far its art
+/// sits from its corner, in pixels (a puffed puffer grows round its middle).
+fn look(e: &crate::game::enemy::Enemy, tick: u64) -> (&'static [&'static str], bool, (i32, i32)) {
+    match e.kind {
+        Kind::Crawler => (sprites::crawler_art(e.ceiling, (tick / 8).is_multiple_of(2)), false, (0, 0)),
+        Kind::Lander if e.landed() => (&sprites::LANDER_DOWN, e.ceiling, (0, 0)),
+        Kind::Pylon => (&sprites::PYLON, e.ceiling, (0, 0)),
+        Kind::Catcher => (&sprites::CATCHER, !e.ceiling, (0, 0)),
+        Kind::Puffer if e.puff > 0.5 => (&sprites::PUFFER_BIG, false, (-2, -2)),
+        Kind::Flail => (&sprites::FLAIL[(tick / 5 % 2) as usize], false, (0, 0)),
+        Kind::Jelly => (&sprites::JELLY[usize::from(e.stroke() < 1.0)], false, (0, 0)),
+        k => (sprites::enemy_art(k), false, (0, 0)),
+    }
+}
+
+/// What goes behind an enemy: a jelly's tendrils, a darter's streak, a
+/// flail's swing, a lander's thrust.
+fn before_enemy(canvas: &mut Canvas, game: &Game, e: &crate::game::enemy::Enemy) {
+    use std::f32::consts::TAU;
+    let [hull, high, engine] = sprites::side_colors(e.side);
+    let tick = game.tick as f32;
+    match e.kind {
+        Kind::Jelly => {
+            // four tendrils trailing from the back of the bell, waving,
+            // fading from its glow to nothing
+            let (bx, by) = (e.x + 11.0, e.y + 5.0);
+            let swim = if e.dashing() { 0.6 } else { 1.0 };
+            for k in 0..4 {
+                let off = (k as f32 - 1.5) * 2.2;
+                let len = 16.0 + (k % 2) as f32 * 6.0;
+                let mut i = 0.0;
+                while i < len {
+                    let wave = ((tick * 0.12 - i * 0.35 + k as f32 * 1.7).sin()) * (1.0 + i * 0.12) * swim;
+                    let c = palette::lerp(palette::lerp(high, (255, 255, 255), 0.4), hull, i / len);
+                    canvas.dot((bx + i) as i32, (by + off * (1.0 + i / 30.0) + wave) as i32, palette::rgb(c));
+                    i += 1.0;
+                }
+            }
+        }
+        Kind::Darter if e.dashing() => {
+            // a streak along the way it came
+            let (cx, cy) = e.aabb().center();
+            let len = (e.vel.0 * e.vel.0 + e.vel.1 * e.vel.1).sqrt().max(1.0);
+            for i in 4..22 {
+                let c = palette::lerp(high, hull, i as f32 / 22.0);
+                canvas.dot((cx - e.vel.0 / len * i as f32) as i32, (cy - e.vel.1 / len * i as f32 + (i % 3) as f32 - 1.0) as i32, palette::rgb(c));
+            }
+        }
+        Kind::Flail => {
+            for (k, (x, y)) in game.flail_path(e).into_iter().enumerate() {
+                let c = palette::lerp(high, (40, 40, 60), k as f32 / 10.0);
+                for a in 0..6 {
+                    let a = a as f32 / 6.0 * TAU + tick * 0.3;
+                    canvas.dot((x + a.cos() * 2.0) as i32, (y + a.sin() * 2.0) as i32, palette::rgb(c));
+                }
+            }
+        }
+        Kind::Lander if !e.landed() => {
+            // thrust against the way it is coming down
+            let (w, h) = e.kind.size();
+            let (x, y) = (e.x + w / 2.0, if e.ceiling { e.y + h + 1.0 } else { e.y - 1.0 });
+            let dir = if e.ceiling { 1.0 } else { -1.0 };
+            for i in 0..4 {
+                if !(game.tick + i).is_multiple_of(3) {
+                    canvas.dot((x + (i as f32 - 1.5)) as i32, (y - dir * (i % 2) as f32) as i32, palette::rgb(engine));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What goes over an enemy: a puffer's spines, a sparker's crackle and
+/// its discharge.
+fn after_enemy(canvas: &mut Canvas, e: &crate::game::enemy::Enemy, tick: u64) {
+    use std::f32::consts::TAU;
+    let [_, high, _] = sprites::side_colors(e.side);
+    match e.kind {
+        Kind::Puffer if e.puff > 0.0 => {
+            // spines standing out as it swells
+            let (cx, cy) = e.aabb().center();
+            let r0 = 6.0 + e.puff * crate::game::enemy::PUFF_GROW;
+            for k in 0..14 {
+                let a = k as f32 / 14.0 * TAU;
+                for i in 0..(e.puff * 4.0) as i32 {
+                    let r = r0 + i as f32;
+                    canvas.dot((cx + a.cos() * r) as i32, (cy + a.sin() * r * 0.9) as i32, palette::rgb(palette::lerp(high, (255, 255, 255), 0.5)));
+                }
+            }
+        }
+        Kind::Sparker => {
+            let (cx, cy) = e.aabb().center();
+            let hash = |n: u64| ((n.wrapping_mul(2_654_435_761) >> 7) % 1000) as f32 / 1000.0;
+            match e.shock() {
+                // crackling: sparks jumping round it, more and more
+                Some(false) => {
+                    let n = (4.0 + e.shock_t() * 14.0) as u64;
+                    for k in 0..n {
+                        let a = hash(tick * 31 + k) * TAU;
+                        let r = 5.0 + hash(tick * 17 + k * 7) * 6.0;
+                        canvas.dot((cx + a.cos() * r) as i32, (cy + a.sin() * r) as i32, palette::rgb((200, 230, 255)));
+                    }
+                }
+                // the discharge: jagged bolts out to its reach, and a ring
+                Some(true) => {
+                    let reach = crate::game::enemy::SPARK_REACH;
+                    let out = (e.shock_t() * 3.0).min(1.0) * reach;
+                    for b in 0..7u64 {
+                        let mut a = b as f32 / 7.0 * TAU + hash(tick / 3 + b) * 0.8;
+                        let (mut x, mut y) = (cx, cy);
+                        let mut r = 0.0;
+                        while r < out {
+                            a += (hash(tick / 2 * 13 + b * 101 + r as u64) - 0.5) * 1.1;
+                            x += a.cos() * 1.5;
+                            y += a.sin() * 1.5 / 1.4;
+                            r += 1.5;
+                            let c = if (tick + r as u64).is_multiple_of(4) { (255, 255, 255) } else { (150, 200, 255) };
+                            canvas.dot(x as i32, y as i32, palette::rgb(c));
+                        }
+                    }
+                    for k in 0..40 {
+                        if (k + tick).is_multiple_of(3) {
+                            continue;
+                        }
+                        let a = k as f32 / 40.0 * TAU;
+                        canvas.dot((cx + a.cos() * out) as i32, (cy + a.sin() * out / 1.4) as i32, palette::rgb((120, 170, 255)));
+                    }
+                }
+                None => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A pylon pair's force field: a crackle of sparks while it warns, then a
+/// wall of light, shimmering, with bright ripples running down it.
+fn force_field(canvas: &mut Canvas, x: f32, y0: f32, y1: f32, live: bool, tick: u64) {
+    let hash = |n: u64| ((n.wrapping_mul(2_654_435_761) >> 9) % 1000) as f32 / 1000.0;
+    let mut y = y0;
+    let mut k = 0u64;
+    while y < y1 {
+        if live {
+            for dx in -1..=1 {
+                let shimmer = ((y * 0.3 + tick as f32 * 0.25 + dx as f32).sin() + 1.0) * 0.5;
+                let ripple = ((y - tick as f32 * 1.6).rem_euclid(14.0) < 2.0) as u8 as f32;
+                let c = palette::lerp((70, 150, 255), (230, 250, 255), (shimmer * 0.6 + ripple).min(1.0));
+                if dx == 0 || shimmer > 0.35 {
+                    canvas.dot(x as i32 + dx, y as i32, palette::rgb(c));
+                }
+            }
+        } else if hash(tick / 2 * 97 + k) < 0.35 {
+            canvas.dot(x as i32 + (hash(tick + k * 3) * 3.0) as i32 - 1, y as i32, palette::rgb((150, 200, 255)));
+        }
+        y += 1.0;
+        k += 1;
+    }
 }
 
 /// A jammer's interference: Braille rings pulsing out from its dish.
@@ -439,6 +660,9 @@ fn particle_color(tint: Tint, life: f32) -> ratatui::style::Color {
         Tint::Side(side) => sprites::side_colors(side)[1],
         Tint::Player => (140, 220, 255),
         Tint::Spark => (255, 236, 160),
+        Tint::Steam => (215, 222, 235),
+        Tint::Fire => (255, 150, 40),
+        Tint::Signal => (255, 110, 230),
     };
     // fade into the dark as the particle dies
     palette::rgb(palette::lerp((40, 30, 60), hot, life))
@@ -625,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn shields_the_barrier_and_spires_draw() {
+    fn shields_the_barrier_and_outcrops_draw() {
         use crate::game::enemy::{Enemy, Kind, Rank, Side};
         use crate::game::rng::Rng;
         let mut game = Game::new(4);
@@ -634,7 +858,7 @@ mod tests {
         let play = play_area(Rect::new(0, 0, 100, 30));
         game.resize(play.width, play.height);
         game.terrain.h = game.h;
-        // scroll to a stretch with a spire in view
+        // scroll to a stretch with an outcrop in view
         game.terrain.scroll = (0..4000).map(|s| s as f32).find(|&s| {
             game.terrain.scroll = s;
             (60..180).any(|x| game.terrain.depth(x as f32).0.max(game.terrain.depth(x as f32).1) > game.terrain.wall() + 8.0)
@@ -662,6 +886,188 @@ mod tests {
 
     /// A frame as a PPM picture, a Braille cell shown as its dots, for
     /// looking at what a test drew (`KAIKU_PPM=out.ppm`).
+    /// Not a check: pictures of the tunnel's outcrops, and of the fleet
+    /// flying it, for looking at. `KAIKU_GALLERY=dir cargo test --release
+    /// outcrop_gallery -- --ignored`.
+    #[test]
+    #[ignore]
+    fn outcrop_gallery() {
+        let Ok(dir) = std::env::var("KAIKU_GALLERY") else { return };
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let play = play_area(Rect::new(0, 0, 100, 30));
+        for sector in [2, 3, 4, 5, 8] {
+            let mut game = (0..).map(|seed| {
+                let mut g = Game::new(seed);
+                g.resize(play.width, play.height);
+                g.start_at(sector);
+                g
+            }).find(|g| g.terrain.style != crate::game::terrain::Style::Open).unwrap();
+            game.terrain.h = game.h;
+            for (k, scroll) in [0.0, 400.0, 800.0].into_iter().enumerate() {
+                game.terrain.scroll = scroll;
+                term.draw(|f| draw(f, &game, &Input::with_mode(Mode::Timing))).unwrap();
+                std::fs::write(format!("{dir}/rock-{sector}-{k}.ppm"), ppm(term.backend().buffer())).unwrap();
+            }
+            // a minelayer at work
+            if sector == 4 {
+                let g = &mut game;
+                g.enemies.clear();
+                g.enemies.push(crate::game::enemy::Enemy::of(crate::game::enemy::Kind::Minelayer, crate::game::enemy::Side::Amber, g.w + 2.0, g.h / 2.0, g.w * 0.8, &mut crate::game::rng::Rng::new(3)));
+                for _ in 0..60 * 9 {
+                    g.ship.grace = 1.0;
+                    g.ship.shield = 1.0;
+                    g.update(&crate::input::Controls::default());
+                }
+                term.draw(|f| draw(f, g, &Input::with_mode(Mode::Timing))).unwrap();
+                std::fs::write(format!("{dir}/minelayer.ppm"), ppm(term.backend().buffer())).unwrap();
+            }
+            // the newer kinds, each caught at its moment
+            if sector == 2 {
+                zoo(&mut term, &mut game, &dir);
+            }
+            // and in flight, the fleet among it
+            for k in 0..3 {
+                for _ in 0..60 * 15 {
+                    game.ship.grace = 1.0;
+                    game.ship.shield = 1.0;
+                    game.update(&crate::input::Controls::default());
+                }
+                term.draw(|f| draw(f, &game, &Input::with_mode(Mode::Timing))).unwrap();
+                std::fs::write(format!("{dir}/fleet-{sector}-{k}.ppm"), ppm(term.backend().buffer())).unwrap();
+            }
+        }
+    }
+
+    fn zoo(term: &mut Terminal<TestBackend>, game: &mut Game, dir: &str) {
+        use crate::game::enemy::{Enemy, Kind, Side};
+        use crate::game::rng::Rng;
+        type Until = fn(&Game) -> bool;
+        let scenes: [(&str, Until); 7] = [
+            ("landers", |g| g.shots.iter().filter(|s| s.bolt == Bolt::Missile).count() >= 2),
+            ("pylons", |g| g.fields().iter().any(|f| f.3) && g.tick.is_multiple_of(7)),
+            ("puffer", |g| g.enemies.iter().any(|e| e.puff >= 1.0) && g.shots.len() >= 8 && g.tick.is_multiple_of(9)),
+            ("catchers", |g| g.enemies.iter().any(|e| e.throw().is_some_and(|t| t.1 > 0.45))),
+            ("sparker", |g| g.enemies.iter().any(|e| e.shock() == Some(true) && e.shock_t() > 0.5)),
+            ("jellies", |g| g.state_t > 3.0 && g.enemies.iter().filter(|e| e.kind == Kind::Jelly && e.x < g.w - 20.0).count() >= 4),
+            ("darters", |g| g.enemies.iter().filter(|e| e.dashing() && e.x < g.w - 10.0).count() >= 2),
+        ];
+        for (name, until) in scenes {
+            game.enemies.clear();
+            game.shots.clear();
+            game.hush();
+            let (w, h) = (game.w, game.h);
+            let (sx, sy) = game.ship.center();
+            let mut rng = Rng::new(5);
+            let mut push = |e: Enemy| game.enemies.push(e);
+            match name {
+                "landers" => {
+                    for (k, c) in [true, false, true].into_iter().enumerate() {
+                        let mut e = Enemy::of(Kind::Lander, Side::Amber, w * (0.45 + 0.18 * k as f32), h / 2.0, w * (0.45 + 0.18 * k as f32), &mut rng);
+                        e.ceiling = c;
+                        push(e);
+                    }
+                }
+                "pylons" => {
+                    for c in [true, false] {
+                        let mut e = Enemy::of(Kind::Pylon, Side::Jade, w * 0.6, if c { 0.0 } else { h - 10.0 }, w * 0.6, &mut rng);
+                        (e.ceiling, e.link) = (c, 3);
+                        push(e);
+                    }
+                    push(Enemy::gunship(Side::Jade, w * 0.8, h * 0.4, w * 0.8, &mut rng));
+                }
+                "puffer" => push(Enemy::of(Kind::Puffer, Side::Amber, sx + 40.0, sy - 5.0, 0.0, &mut rng)),
+                "catchers" => {
+                    for c in [true, false] {
+                        let mut e = Enemy::of(Kind::Catcher, Side::Amber, w * 0.8, if c { h * 0.12 } else { h * 0.88 - 10.0 }, w * 0.8, &mut rng);
+                        (e.ceiling, e.link) = (c, 4);
+                        push(e);
+                    }
+                    let mut b = Enemy::of(Kind::Flail, Side::Amber, w * 0.8, h * 0.2, 0.0, &mut rng);
+                    b.link = 4;
+                    push(b);
+                }
+                "sparker" => push(Enemy::of(Kind::Sparker, Side::Jade, sx + 75.0, sy - 5.0, 0.0, &mut rng)),
+                "jellies" => {
+                    for k in 0..5 {
+                        push(Enemy::of(Kind::Jelly, if k % 2 == 0 { Side::Jade } else { Side::Amber }, w * 0.55 + k as f32 * 18.0, h * 0.25 + (k * 7 % 5) as f32 * h * 0.12, 0.0, &mut rng));
+                    }
+                }
+                _ => {
+                    for k in 0..3 {
+                        push(Enemy::of(Kind::Darter, Side::Jade, w + 2.0 + k as f32 * 20.0, h * (0.3 + 0.2 * k as f32), 0.0, &mut rng));
+                    }
+                }
+            }
+            let start = game.state_t;
+            for _ in 0..60 * 12 {
+                game.ship.grace = 1.0;
+                game.ship.shield = 1.0;
+                game.maws.clear();
+                game.update(&crate::input::Controls::default());
+                if game.state_t - start > 0.5 && until(game) {
+                    break;
+                }
+            }
+            term.draw(|f| draw(f, game, &Input::with_mode(Mode::Timing))).unwrap();
+            std::fs::write(format!("{dir}/zoo-{name}.ppm"), ppm(term.backend().buffer())).unwrap();
+        }
+        // signals: one near and clear, one far and scrambled; an ironclad
+        // being typed, letters in flight; then a wreck going down
+        {
+            use crate::game::enemy::{Enemy, Kind, Side};
+            use crate::game::rng::Rng;
+            game.enemies.clear();
+            game.shots.clear();
+            game.wrecks.clear();
+            game.letters.clear();
+            game.hush();
+            let (w, h) = (game.w, game.h);
+            let mut rng = Rng::new(8);
+            game.ship.y = h * 0.45;
+            game.enemies.push(Enemy::gunship(Side::Jade, w * 0.3, h * 0.2, w * 0.3, &mut rng));
+            game.enemies.push(Enemy::gunship(Side::Amber, w * 0.85, h * 0.75, w * 0.85, &mut rng));
+            game.enemies.push(Enemy::of(Kind::Ironclad, Side::Amber, w * 0.5, h * 0.45, w * 0.5, &mut rng));
+            for _ in 0..3 {
+                game.ship.grace = 1.0;
+                game.update(&crate::input::Controls::default());
+            }
+            let iron = game.enemies.iter().find(|e| e.kind == Kind::Ironclad).and_then(|e| e.signal.as_ref()).map(|s| s.text).unwrap_or("");
+            for c in iron.chars().take(4) {
+                game.type_letter(c);
+            }
+            game.ship.grace = 1.0;
+            game.update(&crate::input::Controls::default());
+            game.ship.grace = 0.0;
+            term.draw(|f| draw(f, game, &Input::with_mode(Mode::Timing))).unwrap();
+            std::fs::write(format!("{dir}/zoo-signals.ppm"), ppm(term.backend().buffer())).unwrap();
+            for c in iron.chars().skip(4) {
+                game.type_letter(c);
+            }
+            for _ in 0..50 {
+                game.ship.grace = 1.0;
+                game.update(&crate::input::Controls::default());
+            }
+            game.ship.grace = 0.0;
+            term.draw(|f| draw(f, game, &Input::with_mode(Mode::Timing))).unwrap();
+            std::fs::write(format!("{dir}/zoo-wreck.ppm"), ppm(term.backend().buffer())).unwrap();
+        }
+        // the gun: warming, then overheated and venting
+        game.enemies.clear();
+        game.shots.clear();
+        let fire = crate::input::Controls { fire: true, ..Default::default() };
+        for (name, until) in [("heat-warm", 0.6f32), ("heat-over", 2.0)] {
+            for _ in 0..60 * 10 {
+                game.ship.grace = 1.0;
+                game.update(&fire);
+                if game.ship.heat >= until || (until > 1.0 && game.ship.overheated && game.ship.heat < 0.85) {
+                    break;
+                }
+            }
+            term.draw(|f| draw(f, game, &Input::with_mode(Mode::Timing))).unwrap();
+            std::fs::write(format!("{dir}/zoo-{name}.ppm"), ppm(term.backend().buffer())).unwrap();
+        }
+    }
+
     fn ppm(buf: &ratatui::buffer::Buffer) -> Vec<u8> {
         let rgb = |c: ratatui::style::Color| match c {
             ratatui::style::Color::Rgb(r, g, b) => [r, g, b],
@@ -968,13 +1374,83 @@ mod tests {
     }
 
     #[test]
+    fn the_hud_shows_the_guns_heat() {
+        let mut game = Game::new(1);
+        game.resize(100, 30);
+        game.skip_cockpit();
+        let cool = frame(&game, 100, 30);
+        assert!(cool.contains("HEAT ▯▯▯▯▯▯▯▯"), "{cool}");
+        game.ship.heat = 0.5;
+        let warm = frame(&game, 100, 30);
+        assert!(warm.contains("HEAT ▮▮▮▮▯▯▯▯"), "{warm}");
+        if std::env::var("KAIKU_PRINT").is_ok() {
+            println!("{}", warm.lines().rev().find(|l| l.contains("HEAT")).unwrap_or(""));
+        }
+        // and the muzzle glows red-hot ahead of the nose
+        game.ship.heat = 1.0;
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| draw(f, &game, &Input::with_mode(Mode::Timing))).unwrap();
+        let play = play_area(Rect::new(0, 0, 100, 30));
+        let (nx, ny) = game.ship.nose();
+        let cell = &term.backend().buffer()[(play.x + nx as u16 / 2, play.y + ny as u16 / 4)];
+        assert!(matches!(cell.fg, ratatui::style::Color::Rgb(255, r, _) if r < 120), "{cell:?}");
+    }
+
+    #[test]
+    fn a_signal_shows_over_its_ship_clear_when_near_scrambled_far() {
+        use crate::game::enemy::{Enemy, Side};
+        use crate::game::intercept::{Signal, FIRST_ID};
+        use crate::game::rng::Rng;
+        let mut game = Game::new(1);
+        game.resize(100, 30);
+        game.skip_cockpit();
+        let (sx, sy) = game.ship.center();
+        for (k, x) in [(0, sx + 30.0), (1, game.w - 20.0)] {
+            let mut e = Enemy::gunship(Side::Jade, x, sy + 10.0, x, &mut Rng::new(1));
+            e.signal = Some(Signal { id: FIRST_ID + k, text: if k == 0 { "flank" } else { "salvo" }, progress: 0, locked: false, flash: 0.0 });
+            e.rolled = true;
+            game.enemies.push(e);
+        }
+        let mut near = 0;
+        let mut far = 0;
+        for t in 0..20 {
+            game.tick = t * 5;
+            let f = frame(&game, 100, 30);
+            near += usize::from(f.contains("flank"));
+            far += usize::from(f.contains("salvo"));
+        }
+        assert_eq!(near, 20, "near: always clear");
+        assert_eq!(far, 0, "far: scrambled");
+    }
+
+    #[test]
     fn every_kind_of_ship_draws() {
         use crate::game::enemy::{Enemy, Kind, Side};
         use crate::game::rng::Rng;
         let mut game = Game::new(3);
         let play = play_area(Rect::new(0, 0, 120, 34));
         game.resize(play.width, play.height);
-        let kinds = [Kind::Scout, Kind::Gunship, Kind::Interceptor, Kind::Mine, Kind::Lancer, Kind::Jammer, Kind::Carrier, Kind::Cruiser, Kind::Dreadnought];
+        let kinds = [
+            Kind::Scout,
+            Kind::Gunship,
+            Kind::Interceptor,
+            Kind::Mine,
+            Kind::Lancer,
+            Kind::Jammer,
+            Kind::Minelayer,
+            Kind::Lander,
+            Kind::Pylon,
+            Kind::Puffer,
+            Kind::Catcher,
+            Kind::Flail,
+            Kind::Sparker,
+            Kind::Darter,
+            Kind::Jelly,
+            Kind::Ironclad,
+            Kind::Carrier,
+            Kind::Cruiser,
+            Kind::Dreadnought,
+        ];
         for (i, k) in kinds.into_iter().enumerate() {
             let side = if i % 2 == 0 { Side::Amber } else { Side::Jade };
             game.enemies.push(Enemy::of(k, side, 40.0 + i as f32 * 26.0, 6.0 + (i % 3) as f32 * 30.0, 0.0, &mut Rng::new(1)));

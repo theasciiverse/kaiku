@@ -1,7 +1,9 @@
 //! Ships of the two warring sides. They fly in from the right, hunt the player
 //! and fight each other. Positions and sizes are in dots.
 
+use super::intercept::Signal;
 use super::rng::Rng;
+use super::typing::Target;
 use super::Aabb;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,14 +49,67 @@ pub enum Kind {
     /// launches, faster once badly hurt. The gates wait until it falls.
     Flagship,
     /// a little legged thing clinging to the tunnel's ceiling or floor,
-    /// crawling along it (over the spires too) and firing up or down at you
+    /// crawling along it (over the outcrops too) and firing up or down at you
     Crawler,
+    /// holds on the right sweeping up and down the tunnel, laying mines
+    /// behind it as it goes: a field to fly through
+    Minelayer,
+    /// flies in, drops onto the rock (or the edge of open space), grips it
+    /// with its legs, and from there sends homing missiles after you; once
+    /// down, it stays with the rock and passes with the tunnel
+    Lander,
+    /// one of a pair, crawling in along the ceiling and the floor; lined up,
+    /// they raise a force field between them, on and off. Shoot one down
+    /// and the field is gone.
+    Pylon,
+    /// drifts in small; come close and it puffs up into a ball of spines,
+    /// throwing them out all round, then slowly goes down again
+    Puffer,
+    /// one of a pair holding high and low, throwing a spiked ball between
+    /// them in a wide swing toward you
+    Catcher,
+    /// the catchers' spiked ball: it swings between them, and flies off
+    /// loose when one of them falls
+    Flail,
+    /// drifts through crackling, then discharges: an electric burst all
+    /// round it, on and off. Keep your distance when it flashes.
+    Sparker,
+    /// all stop and go: a sudden dash, a dead stop, a new heading, a shot
+    Darter,
+    /// a glowing jellyfish: it swims in bursts, gliding to a stop between
+    /// them, trailing its tendrils
+    Jelly,
+    /// an armored warship: holds the right firing its turrets and fans, and
+    /// shrugs off every shot. Only its signal, typed back, sinks it.
+    Ironclad,
 }
 
 impl Kind {
+    /// Whether it flies through the rock: a jammer lurks under it; a crawler
+    /// holds to it (the game keeps it there). Every other ship keeps to the
+    /// open tunnel.
+    pub fn in_rock(self) -> bool {
+        matches!(self, Kind::Jammer | Kind::Crawler | Kind::Lander | Kind::Pylon | Kind::Flail)
+    }
+
+    /// Kinds the game holds to the rock, ceiling or floor.
+    pub fn clings(self) -> bool {
+        matches!(self, Kind::Crawler | Kind::Pylon)
+    }
+
     /// Sprite size in dots (half-block pixels are 2×2 dots).
     pub fn size(self) -> (f32, f32) {
         match self {
+            Kind::Minelayer => (14.0, 8.0),
+            Kind::Lander => (12.0, 8.0),
+            Kind::Pylon => (10.0, 10.0),
+            Kind::Puffer => (12.0, 10.0),
+            Kind::Catcher => (12.0, 10.0),
+            Kind::Flail => (8.0, 8.0),
+            Kind::Sparker => (10.0, 10.0),
+            Kind::Darter => (12.0, 6.0),
+            Kind::Jelly => (16.0, 10.0),
+            Kind::Ironclad => (28.0, 14.0),
             Kind::Scout => (10.0, 6.0),
             Kind::Gunship => (14.0, 10.0),
             Kind::Interceptor => (12.0, 6.0),
@@ -76,6 +131,15 @@ impl Kind {
             Kind::Interceptor => 2,
             Kind::Mine | Kind::Crawler => 2,
             Kind::Lancer => 4,
+            Kind::Minelayer => 5,
+            Kind::Lander => 4,
+            Kind::Pylon => 5,
+            Kind::Puffer => 4,
+            Kind::Catcher => 5,
+            Kind::Flail => 10,
+            Kind::Sparker => 4,
+            Kind::Darter | Kind::Jelly => 2,
+            Kind::Ironclad => 60,
             Kind::Jammer => 6,
             Kind::Carrier => 30,
             Kind::Cruiser => 16,
@@ -91,10 +155,13 @@ impl Kind {
             Kind::Interceptor => 0.04,
             Kind::Mine | Kind::Crawler => 0.04,
             Kind::Gunship => 0.08,
-            Kind::Lancer => 0.1,
+            Kind::Lancer | Kind::Minelayer => 0.1,
+            Kind::Darter | Kind::Jelly => 0.04,
+            Kind::Puffer | Kind::Sparker | Kind::Lander => 0.08,
+            Kind::Pylon | Kind::Catcher | Kind::Flail => 0.1,
             Kind::Jammer => 0.25,
             Kind::Cruiser => 0.45,
-            Kind::Carrier | Kind::Dreadnought | Kind::Flagship => 1.0,
+            Kind::Carrier | Kind::Dreadnought | Kind::Flagship | Kind::Ironclad => 1.0,
         }
     }
 
@@ -108,9 +175,13 @@ impl Kind {
             Kind::Interceptor | Kind::Crawler => 0.05,
             Kind::Gunship => 0.1,
             Kind::Lancer => 0.12,
+            Kind::Minelayer => 0.15,
+            Kind::Darter | Kind::Jelly => 0.05,
+            Kind::Puffer | Kind::Sparker | Kind::Lander => 0.1,
+            Kind::Pylon | Kind::Catcher | Kind::Flail => 0.15,
             Kind::Jammer => 0.3,
             Kind::Carrier | Kind::Cruiser => 1.0,
-            Kind::Dreadnought => 2.0,
+            Kind::Dreadnought | Kind::Ironclad => 2.0,
             Kind::Flagship => 3.0,
         }
     }
@@ -118,7 +189,7 @@ impl Kind {
     pub fn cell_chance(self) -> f32 {
         match self {
             Kind::Scout | Kind::Interceptor => 0.04,
-            Kind::Carrier | Kind::Dreadnought | Kind::Flagship => 1.0,
+            Kind::Carrier | Kind::Dreadnought | Kind::Flagship | Kind::Ironclad => 1.0,
             Kind::Cruiser => 0.3,
             _ => 0.08,
         }
@@ -132,6 +203,16 @@ impl Kind {
             Kind::Mine => 150,
             Kind::Crawler => 200,
             Kind::Lancer => 500,
+            Kind::Minelayer => 450,
+            Kind::Lander => 400,
+            Kind::Pylon => 450,
+            Kind::Puffer => 300,
+            Kind::Catcher => 400,
+            Kind::Flail => 600,
+            Kind::Sparker => 350,
+            Kind::Darter => 250,
+            Kind::Jelly => 200,
+            Kind::Ironclad => 2500,
             Kind::Jammer => 600,
             Kind::Carrier => 3000,
             Kind::Cruiser => 1500,
@@ -142,12 +223,17 @@ impl Kind {
 
     /// Too big to ram: flying into one hurts, and it shrugs it off.
     pub fn big(self) -> bool {
-        matches!(self, Kind::Carrier | Kind::Cruiser | Kind::Dreadnought | Kind::Flagship)
+        matches!(self, Kind::Carrier | Kind::Cruiser | Kind::Dreadnought | Kind::Flagship | Kind::Ironclad)
     }
 
     /// A bomb only takes a heavy blow off it, it doesn't sink it.
     pub fn heavy(self) -> bool {
-        matches!(self, Kind::Dreadnought | Kind::Flagship)
+        matches!(self, Kind::Dreadnought | Kind::Flagship | Kind::Ironclad)
+    }
+
+    /// Shots glance off its armor: only its signal, typed, sinks it.
+    pub fn armored(self) -> bool {
+        self == Kind::Ironclad
     }
 
     /// Where its turrets sit, in dots from its top-left: the cruiser's two
@@ -156,6 +242,7 @@ impl Kind {
     pub fn turrets(self) -> &'static [(f32, f32)] {
         match self {
             Kind::Cruiser => &[(17.0, 1.0), (17.0, 13.0)],
+            Kind::Ironclad => &[(9.0, 1.0), (9.0, 13.0), (19.0, 1.0), (19.0, 13.0)],
             Kind::Dreadnought => &[(15.0, 3.0), (15.0, 17.0), (25.0, 3.0), (25.0, 17.0), (49.0, 3.0), (49.0, 17.0)],
             _ => &[],
         }
@@ -215,6 +302,12 @@ pub enum Action {
     Broadside,
     /// one turret fires, aimed (by its index in `Kind::turrets`)
     Gun(u8),
+    /// a mine let go behind it
+    Lay,
+    /// a homing missile, from a lander
+    Missile,
+    /// a puffer at its fullest: spines thrown out all round
+    Spines,
 }
 
 /// A lancer's beam: along its row to the left edge. While `live` is false it is
@@ -236,7 +329,14 @@ const INTERCEPT_DASH: f32 = 150.0;
 const INTERCEPT_AIM: f32 = 0.7;
 /// How fast it slides onto the player's row while aiming, dots per second.
 const INTERCEPT_TRACK: f32 = 90.0;
-const MINE_DRIFT: f32 = 12.0;
+/// How far a mine hovers up and down where it hangs, in dots.
+const MINE_HOVER: f32 = 1.5;
+/// A minelayer: how long it holds, how fast it sweeps the tunnel (radians a
+/// second), and the seconds between its mines.
+const LAYER_STAY: f32 = 14.0;
+const LAYER_SWEEP: f32 = 0.8;
+const LAYER_EVERY: (f32, f32) = (0.8, 1.2);
+const LAYER_H: f32 = 8.0;
 /// A crawler's pace along the wall, in dots per second: a little quicker
 /// than the tunnel, so it comes at you.
 const CRAWL: f32 = 18.0;
@@ -246,10 +346,55 @@ const LANCE_WARN: f32 = 1.0;
 const LANCE_FIRE: f32 = 0.6;
 const LANCER_STAY: f32 = 12.0;
 const JAMMER_STAY: f32 = 22.0;
+/// How far a jammer swings out from its edge (a share of the field) and how
+/// fast (radians a second: out and back in about seven seconds).
+const JAMMER_SWING: f32 = 0.4;
+const JAMMER_PACE: f32 = 0.9;
+/// A lander glides in to its spot; the game brings it down onto the rock.
+/// Then a missile every so often.
+const LANDER_EVERY: (f32, f32) = (2.6, 3.8);
+/// A pylon pair's cycle once lined up: off, the warning crackle, the field;
+/// how long they stand before crawling away.
+const PYLON_OFF: f32 = 1.6;
+const PYLON_WARN: f32 = 1.0;
+const PYLON_LIVE: f32 = 2.6;
+const PYLON_STAY: f32 = 15.0;
+/// A puffer: how near the ship sets it off, how fast it swells and goes
+/// down, how long it stays puffed, and its rest after.
+pub const PUFF_NEAR: f32 = 38.0;
+const PUFF_RISE: f32 = 5.0;
+const PUFF_FALL: f32 = 0.8;
+const PUFF_HOLD: f32 = 2.0;
+const PUFF_REST: f32 = 1.5;
+/// How much bigger a puffed puffer is, in dots each way.
+pub const PUFF_GROW: f32 = 4.0;
+const PUFFER_SPEED: f32 = 13.0;
+/// The catchers: how long they hold, and the ball's rhythm: held, then a
+/// throw across. How far the swing bows out toward you, in dots.
+const CATCH_STAY: f32 = 16.0;
+const FLAIL_HELD: f32 = 0.5;
+const FLAIL_THROW: f32 = 1.3;
+pub const FLAIL_SWING: f32 = 44.0;
+const FLAIL_LOOSE: f32 = 95.0;
+/// A sparker's cycle: quiet, crackling, the discharge; its reach in dots.
+const SPARK_QUIET: f32 = 1.5;
+const SPARK_CHARGE: f32 = 0.8;
+const SPARK_BURST: f32 = 0.5;
+pub const SPARK_REACH: f32 = 20.0;
+const SPARKER_SPEED: f32 = 15.0;
+/// A darter: its dash and its dead stop.
+const DART_DASH: f32 = 0.22;
+const DART_STOP: f32 = 0.6;
+const DART_SPEED: f32 = 150.0;
+/// A jelly: a stroke every so often, and how fast it glides to a stop.
+const JELLY_STROKE: f32 = 1.4;
+const JELLY_PUSH: f32 = 62.0;
+const JELLY_DRAG: f32 = 2.4;
 const CARRIER_SPEED: f32 = 7.0;
 /// A carrier guarding the gates stays this long before it gives up.
 const GUARD_STAY: f32 = 45.0;
 const CRUISER_STAY: f32 = 18.0;
+const IRONCLAD_STAY: f32 = 26.0;
 const DREAD_SPEED: f32 = 11.0;
 /// The dreadnought's cycle: a rest, its six turrets rippling one after
 /// another, a rest, its prow beam (warned).
@@ -290,10 +435,25 @@ pub struct Enemy {
     launch_in: f32,
     /// the easier levels' calm: time between shots and attacks, times this
     pub calm: f32,
+    /// how far it has stepped aside from its own path to keep off the rock
+    pub dodge: f32,
     /// a flagship's parts, each shot off on its own; none for other ships
     pub parts: Vec<Part>,
-    /// a crawler on the ceiling (else the floor)
+    /// a crawler, pylon, lander or catcher on (or for) the ceiling, else
+    /// the floor
     pub ceiling: bool,
+    /// a pair's mark: the two pylons, or two catchers and their ball, share it
+    pub link: u32,
+    /// a puffer's swell, 0 to 1
+    pub puff: f32,
+    /// the player's ship, its middle, for the kinds that watch it
+    pub ship: (f32, f32),
+    /// a darter's or a jelly's own speed, dots a second
+    pub vel: (f32, f32),
+    /// its intercepted signal, to type back at it; and whether the game has
+    /// rolled for one yet
+    pub signal: Option<Signal>,
+    pub rolled: bool,
 }
 
 /// A part of a flagship that can be shot off: each runs one of its attacks.
@@ -375,11 +535,23 @@ impl Enemy {
             hold_x,
             fire_in: first_shot(kind, rng),
             stage: 0,
-            timer: 0.0,
+            // a jelly strokes in at once, a darter darts
+            timer: match kind {
+                Kind::Jelly => JELLY_STROKE,
+                Kind::Darter => DART_STOP,
+                _ => 0.0,
+            },
             launch_in: 3.0,
             calm: 1.0,
+            dodge: 0.0,
             parts: Vec::new(),
             ceiling: false,
+            link: 0,
+            puff: 0.0,
+            ship: (-1000.0, -1000.0),
+            vel: (0.0, 0.0),
+            signal: None,
+            rolled: false,
         }
     }
 
@@ -405,14 +577,14 @@ impl Enemy {
     /// always, veterans now and then; a shot or two for a small ship, many
     /// more for a big one, more further on.
     pub fn shield_for(&self, level: u32, rng: &mut Rng) -> u8 {
-        if level < 2 || matches!(self.kind, Kind::Mine | Kind::Scout | Kind::Crawler) {
+        if level < 2 || matches!(self.kind, Kind::Mine | Kind::Scout | Kind::Crawler | Kind::Flail | Kind::Darter | Kind::Jelly | Kind::Puffer) {
             return 0;
         }
         let chance = match (self.kind, self.rank) {
             (Kind::Cruiser | Kind::Dreadnought | Kind::Carrier, _) => 1.0,
             (_, Rank::Elite) => 1.0,
             (_, Rank::Veteran) => 0.4,
-            (Kind::Gunship | Kind::Lancer | Kind::Jammer, Rank::Line) => (level as f32 - 2.0) * 0.08,
+            (Kind::Gunship | Kind::Lancer | Kind::Jammer | Kind::Minelayer, Rank::Line) => (level as f32 - 2.0) * 0.08,
             _ => 0.0,
         };
         if rng.unit() >= chance {
@@ -493,8 +665,77 @@ impl Enemy {
 
     pub fn aabb(&self) -> Aabb {
         let (w, h) = self.kind.size();
+        // a puffed puffer is bigger all round
+        let g = self.puff * PUFF_GROW;
         // a little smaller than the sprite, so grazes don't count
-        Aabb::new(self.x + 1.0, self.y + 1.0, self.x + w - 1.0, self.y + h - 1.0)
+        Aabb::new(self.x + 1.0 - g, self.y + 1.0 - g, self.x + w - 1.0 + g, self.y + h - 1.0 + g)
+    }
+
+    /// A lander down on the rock.
+    pub fn landed(&self) -> bool {
+        self.kind == Kind::Lander && self.stage == 1
+    }
+
+    /// The game brings a lander down: it grips the rock.
+    pub fn land(&mut self) {
+        self.stage = 1;
+    }
+
+    /// A pylon's field: `Some(false)` the warning crackle, `Some(true)` the
+    /// field itself (the game draws it between the pair).
+    pub fn field(&self) -> Option<bool> {
+        (self.kind == Kind::Pylon && self.age < PYLON_STAY).then_some(()).and(match self.stage {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        })
+    }
+
+    /// A sparker's discharge: `Some(false)` crackling, `Some(true)` the burst.
+    pub fn shock(&self) -> Option<bool> {
+        (self.kind == Kind::Sparker).then_some(()).and(match self.stage {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        })
+    }
+
+    /// How far a crackle or discharge has gone, 0 to 1.
+    pub fn shock_t(&self) -> f32 {
+        match self.stage {
+            1 => self.timer / SPARK_CHARGE,
+            2 => self.timer / SPARK_BURST,
+            _ => 0.0,
+        }
+    }
+
+    /// The flail's throw: from the high catcher (else the low), and how far
+    /// across, 0 to 1 (0 while held). `None` once it is loose.
+    pub fn throw(&self) -> Option<(bool, f32)> {
+        if self.kind != Kind::Flail || self.stage >= 4 {
+            return None;
+        }
+        let t = if self.stage % 2 == 1 { (self.timer / FLAIL_THROW).min(1.0) } else { 0.0 };
+        Some((self.stage < 2, t))
+    }
+
+    /// Its catchers are gone: the ball flies off loose.
+    pub fn let_loose(&mut self) {
+        self.stage = 4;
+    }
+
+    /// A darter mid-dash, a jelly mid-stroke: for the trails.
+    pub fn dashing(&self) -> bool {
+        match self.kind {
+            Kind::Darter => self.stage == 1,
+            Kind::Jelly => self.timer < 0.25,
+            _ => false,
+        }
+    }
+
+    /// A jelly's stroke, 0 to 1: the bell closing and opening.
+    pub fn stroke(&self) -> f32 {
+        (self.timer / 0.35).min(1.0)
     }
 
     /// Where shots leave the ship (its nose, on the left).
@@ -548,6 +789,9 @@ impl Enemy {
         for p in &mut self.parts {
             p.flash = (p.flash - dt).max(0.0);
         }
+        if let Some(sig) = &mut self.signal {
+            sig.flash = (sig.flash - dt).max(0.0);
+        }
         let (sw, sh) = self.kind.size();
         let mut action = Action::None;
         match self.kind {
@@ -575,13 +819,158 @@ impl Enemy {
                 }
                 _ => self.x -= INTERCEPT_DASH * dt,
             },
-            Kind::Mine => {
-                self.x -= MINE_DRIFT * dt;
-                self.y = self.base_y + (self.phase + self.age * 1.3).sin() * 3.0;
+            // it hangs where it was laid, hovering a little; the game moves
+            // it with the tunnel
+            Kind::Mine => self.y = self.base_y + (self.phase + self.age * 1.3).sin() * MINE_HOVER,
+            Kind::Minelayer => {
+                self.hold_then_leave(dt, LAYER_STAY, 0.0, 0.0);
+                // sweeping the tunnel from top to bottom and back
+                let reach = ((h - LAYER_H) / 2.0 - 2.0).max(0.0);
+                self.y = (h - LAYER_H) / 2.0 + (self.phase + self.age * LAYER_SWEEP).sin() * reach;
+                self.launch_in -= dt / self.calm;
+                if self.age < LAYER_STAY && self.launch_in <= 0.0 && self.x + sw < w {
+                    self.launch_in = rng.range(LAYER_EVERY.0, LAYER_EVERY.1);
+                    action = Action::Lay;
+                }
             }
             // the game holds it to the rock (it knows the walls); here it
             // only crawls along
             Kind::Crawler => self.x -= CRAWL * dt,
+            Kind::Lander => {
+                if self.stage == 0 {
+                    // in to its spot; the game brings it down
+                    self.x += (self.hold_x - self.x) * (1.2 * dt).min(1.0);
+                } else {
+                    self.fire_in -= dt / self.calm;
+                    if self.fire_in <= 0.0 && self.x + sw < w && self.x > 0.0 {
+                        self.fire_in = rng.range(LANDER_EVERY.0, LANDER_EVERY.1) / (1.0 + 0.3 * self.rank.step());
+                        action = Action::Missile;
+                    }
+                }
+            }
+            Kind::Pylon => {
+                if self.age < PYLON_STAY {
+                    self.x += (self.hold_x - self.x) * (0.9 * dt).min(1.0);
+                    // lined up: the field, on and off
+                    if (self.x - self.hold_x).abs() < 3.0 {
+                        self.timer += dt / self.calm.sqrt();
+                        let limit = [PYLON_OFF, PYLON_WARN, PYLON_LIVE][self.stage as usize];
+                        if self.timer >= limit {
+                            self.timer = 0.0;
+                            self.stage = (self.stage + 1) % 3;
+                        }
+                    }
+                } else {
+                    self.stage = 0;
+                    self.x -= CRAWL * 2.0 * dt;
+                }
+            }
+            Kind::Puffer => {
+                self.x -= PUFFER_SPEED * dt;
+                self.y = self.base_y + (self.phase + self.age * 1.1).sin() * 4.0;
+                let (cx, cy) = (self.x + sw / 2.0, self.y + sh / 2.0);
+                let near = (self.ship.0 - cx).hypot(self.ship.1 - cy) < PUFF_NEAR + self.puff * PUFF_GROW;
+                match self.stage {
+                    // small: waiting for you
+                    0 => {
+                        self.timer += dt;
+                        if near && self.timer >= PUFF_REST && self.x + sw < w {
+                            (self.stage, self.timer) = (1, 0.0);
+                        }
+                    }
+                    // swelling, then the spines at its fullest
+                    1 => {
+                        self.puff = (self.puff + PUFF_RISE * dt).min(1.0);
+                        if self.puff >= 1.0 {
+                            (self.stage, self.timer) = (2, 0.0);
+                            action = Action::Spines;
+                        }
+                    }
+                    2 => {
+                        self.timer += dt;
+                        if self.timer >= PUFF_HOLD {
+                            self.stage = 3;
+                        }
+                    }
+                    // slowly down again
+                    _ => {
+                        self.puff = (self.puff - PUFF_FALL * dt).max(0.0);
+                        if self.puff <= 0.0 {
+                            (self.stage, self.timer) = (0, 0.0);
+                        }
+                    }
+                }
+            }
+            Kind::Catcher => self.hold_then_leave(dt, CATCH_STAY, 0.6, 2.0),
+            Kind::Flail => {
+                if self.stage >= 4 {
+                    // loose: flung off along the tunnel, tumbling
+                    self.x -= FLAIL_LOOSE * dt;
+                    self.y = self.base_y + (self.age * 6.0).sin() * 3.0;
+                } else {
+                    // the game puts it between its catchers; here it keeps time
+                    self.timer += dt;
+                    let limit = if self.stage % 2 == 1 { FLAIL_THROW } else { FLAIL_HELD };
+                    if self.timer >= limit {
+                        self.timer = 0.0;
+                        self.stage = (self.stage + 1) % 4;
+                    }
+                    self.base_y = self.y;
+                }
+            }
+            Kind::Sparker => {
+                self.x -= SPARKER_SPEED * dt;
+                self.y = self.base_y + (self.phase + self.age * 0.7).sin() * 6.0;
+                if self.x + sw < w {
+                    self.timer += dt / self.calm.sqrt();
+                    let limit = [SPARK_QUIET, SPARK_CHARGE, SPARK_BURST][self.stage as usize];
+                    if self.timer >= limit {
+                        self.timer = 0.0;
+                        self.stage = (self.stage + 1) % 3;
+                    }
+                }
+            }
+            Kind::Darter => {
+                self.timer += dt;
+                if self.stage == 1 {
+                    // the dash
+                    self.x += self.vel.0 * dt;
+                    self.y += self.vel.1 * dt;
+                    if self.timer >= DART_DASH {
+                        (self.stage, self.timer) = (0, 0.0);
+                        // a dead stop, and now and then a shot from it
+                        if self.x + sw < w && self.x > 0.0 && rng.unit() < 0.35 / self.calm {
+                            action = Action::Fire;
+                        }
+                    }
+                } else if self.timer >= DART_STOP {
+                    // a new heading: on along the tunnel, up or down, or at you
+                    (self.stage, self.timer) = (1, 0.0);
+                    let toward = if rng.unit() < 0.4 { (self.ship.1 - self.y - sh / 2.0).clamp(-60.0, 60.0) / 60.0 } else { rng.range(-1.0, 1.0) };
+                    let a: f32 = toward * 0.9;
+                    let back = self.x < w * 0.4 && rng.unit() < 0.3;
+                    let dir = if back && self.age < 12.0 { 1.0 } else { -1.0 };
+                    self.vel = (dir * a.cos() * DART_SPEED, a.sin() * DART_SPEED);
+                    // straight in at first
+                    if self.x + sw > w {
+                        self.vel = (-DART_SPEED, 0.0);
+                    }
+                }
+                self.base_y = self.y;
+            }
+            Kind::Jelly => {
+                self.timer += dt;
+                if self.timer >= JELLY_STROKE {
+                    // a stroke: a sudden push along the tunnel, a little up or down
+                    self.timer = 0.0;
+                    let up = rng.range(-0.5, 0.5) + (self.base_y - self.y) / 40.0;
+                    self.vel = (-JELLY_PUSH, up * JELLY_PUSH);
+                }
+                self.x += self.vel.0 * dt;
+                self.y += self.vel.1 * dt;
+                let drag = (-JELLY_DRAG * dt).exp();
+                self.vel = (self.vel.0 * drag, self.vel.1 * drag);
+            }
             Kind::Lancer => {
                 self.hold_then_leave(dt, LANCER_STAY, 0.0, 0.0);
                 // only cycles while holding, fully on screen
@@ -596,7 +985,14 @@ impl Enemy {
                     self.stage = 0;
                 }
             }
-            Kind::Jammer => self.hold_then_leave(dt, JAMMER_STAY, 0.6, 4.0),
+            Kind::Jammer => {
+                self.hold_then_leave(dt, JAMMER_STAY, 0.0, 0.0);
+                // it lurks at the edge, under the rock where there is rock,
+                // then swings out into the tunnel and back: the time to shoot it
+                let out = (1.0 - (self.phase + self.age * JAMMER_PACE).cos()) * 0.5;
+                let out = out * out * (3.0 - 2.0 * out) * h * JAMMER_SWING;
+                self.y = if self.base_y < h / 2.0 { self.base_y + out } else { self.base_y - out };
+            }
             Kind::Carrier => {
                 if self.hold_x > 0.0 {
                     // a gate guard: glides in front of the gates and stays
@@ -612,6 +1008,7 @@ impl Enemy {
                 }
             }
             Kind::Cruiser => self.hold_then_leave(dt, CRUISER_STAY, 0.35, 10.0),
+            Kind::Ironclad => self.hold_then_leave(dt, IRONCLAD_STAY, 0.3, 8.0),
             Kind::Dreadnought => {
                 self.x -= DREAD_SPEED * dt;
                 self.y = self.base_y + (self.phase + self.age * 0.3).sin() * 4.0;
@@ -637,18 +1034,20 @@ impl Enemy {
         }
         self.fire_in -= dt / self.calm;
         // only fire once fully on screen; some kinds never do
-        let armed = matches!(self.kind, Kind::Scout | Kind::Gunship | Kind::Carrier | Kind::Cruiser | Kind::Crawler);
+        let armed = matches!(self.kind, Kind::Scout | Kind::Gunship | Kind::Carrier | Kind::Cruiser | Kind::Crawler | Kind::Catcher | Kind::Ironclad);
         if armed && self.fire_in <= 0.0 && self.x + sw < w {
             // veterans and elites fire sooner
             let quick = 1.0 + 0.3 * self.rank.step();
             self.fire_in = match self.kind {
                 Kind::Scout => rng.range(2.5, 5.0),
                 Kind::Crawler => rng.range(2.5, 4.5),
+                Kind::Catcher => rng.range(3.0, 5.0),
                 Kind::Carrier => rng.range(2.2, 3.0),
                 Kind::Cruiser => rng.range(1.5, 2.2),
+                Kind::Ironclad => rng.range(1.7, 2.5),
                 _ => rng.range(1.0, 1.8),
             } / quick;
-            if self.kind == Kind::Cruiser {
+            if matches!(self.kind, Kind::Cruiser | Kind::Ironclad) {
                 // both turrets, then a fan from the prow, turn about
                 self.stage ^= 1;
                 return if self.stage == 1 { Action::Broadside } else { Action::Fan };
@@ -728,10 +1127,46 @@ impl Enemy {
     }
 }
 
+/// A ship's signal, typed back at it.
+impl Target for Enemy {
+    fn id(&self) -> u32 {
+        self.signal.as_ref().map_or(0, |s| s.id)
+    }
+    fn live(&self) -> bool {
+        self.hp > 0 && self.signal.as_ref().is_some_and(|s| !s.done())
+    }
+    fn next_letter(&self) -> Option<char> {
+        self.signal.as_ref().and_then(Signal::next_letter)
+    }
+    fn x(&self) -> f32 {
+        self.x
+    }
+    fn feed(&mut self, c: char) -> bool {
+        let Some(s) = &mut self.signal else { return false };
+        if s.next_letter() == Some(c) {
+            s.progress += c.len_utf8();
+            true
+        } else {
+            s.flash = 0.25;
+            false
+        }
+    }
+    fn finished(&self) -> bool {
+        self.signal.as_ref().is_some_and(Signal::done)
+    }
+    fn set_locked(&mut self, locked: bool) {
+        if let Some(s) = &mut self.signal {
+            s.locked = locked;
+        }
+    }
+}
+
 fn first_shot(kind: Kind, rng: &mut Rng) -> f32 {
     match kind {
         Kind::Scout => rng.range(1.5, 4.0),
         Kind::Crawler => rng.range(1.0, 3.5),
+        Kind::Lander => rng.range(1.0, 2.0),
+        Kind::Catcher => rng.range(2.0, 4.0),
         Kind::Carrier => rng.range(2.0, 3.0),
         Kind::Cruiser => rng.range(1.5, 2.5),
         _ => rng.range(1.2, 2.0),

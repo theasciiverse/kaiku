@@ -31,6 +31,8 @@ pub struct Tuning {
     pub recharge: f32,
     /// the chance that a power-up which isn't a shield comes as a shield instead
     pub shields: f32,
+    /// how hot each shot makes the gun, times this
+    pub heat: f32,
 }
 
 pub const LEVELS: [Level; 3] = [Level::Cadet, Level::Pilot, Level::Ace];
@@ -88,6 +90,7 @@ impl Level {
                 lives: 5,
                 recharge: 0.015,
                 shields: 0.3,
+                heat: 0.6,
             },
             Level::Pilot => Tuning {
                 typing_war: 0.55,
@@ -99,6 +102,7 @@ impl Level {
                 lives: 4,
                 recharge: 0.007,
                 shields: 0.15,
+                heat: 0.8,
             },
             Level::Ace => Tuning {
                 typing_war: 1.0,
@@ -110,6 +114,7 @@ impl Level {
                 lives: 3,
                 recharge: 0.0,
                 shields: 0.0,
+                heat: 1.0,
             },
         }
     }

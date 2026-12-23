@@ -104,11 +104,31 @@ mod synth {
             // the till: capsules spent, the power-up fitted
             Cue::Bought => (0.03, vec![fade(notes(&[67.0, 71.0, 74.0, 79.0], Square, 0.3, 1), 0.5), fade(notes(&[55.0], Tri, 0.3, 4), 0.5)]),
             // the air clearing: a sweep up and a shimmer
+            // a minelayer: a dull clunk as the mine drops off its rack
+            Cue::Lay => (0.02, vec![slide(46.0, 38.0, 5, Square, 0.25, 0.0), slide(58.0, 50.0, 4, Noise, 0.2, 0.0)]),
+            // a lander's missile: a hiss rising off the rock
+            Cue::Missile => (0.02, vec![slide(50.0, 74.0, 14, Noise, 0.3, 0.0), fade(slide(55.0, 67.0, 14, Pulse, 0.1, 0.2), 0.5)]),
+            // the force field: a low hum swelling under a high whine
+            Cue::Field => (0.04, vec![fade(notes(&[38.0], Saw, 0.25, 14), 0.5), fade(slide(79.0, 86.0, 14, Tri, 0.12, 0.3), 0.5)]),
+            // a sparker's discharge: a crack and a fizzle
+            Cue::Zap => (0.012, vec![fade(notes(&[100.0, 90.0, 100.0, 84.0, 96.0, 80.0, 92.0, 76.0], Noise, 0.45, 2), 0.4), fade(notes(&[86.0, 79.0, 88.0, 77.0], Square, 0.12, 4), 0.4)]),
+            // a puffer: a pop and a quick swell
+            Cue::Puff => (0.015, vec![slide(48.0, 72.0, 12, Tri, 0.3, 0.05), notes(&[100.0, 92.0, 84.0], Noise, 0.3, 1)]),
+            // the gun overheating: a falling hiss and a dull buzz
+            Cue::Overheat => (0.03, vec![fade(slide(96.0, 70.0, 24, Noise, 0.4, 0.15), 0.4), fade(notes(&[40.0, 39.0], Square, 0.2, 6), 0.5)]),
+            // cooled: two dry clicks, the gun ready
+            Cue::Cooled => (0.02, vec![vec![(84.0, Pulse, 0.25), (84.0, Pulse, 0.0), (91.0, Pulse, 0.25)]]),
+            // sunk: a falling whistle as it goes down
+            Cue::Sunk => (0.03, vec![fade(slide(88.0, 60.0, 30, Tri, 0.3, 0.2), 0.7), fade(slide(76.0, 48.0, 30, Pulse, 0.08, 0.05), 0.7)]),
+            // the wreck on the rock: a deep boom and a rumble
+            Cue::Crash => (0.03, vec![fade(slide(56.0, 22.0, 40, Noise, 0.9, 0.0), 0.3), fade(notes(&[28.0, 26.0, 24.0], Square, 0.35, 8), 0.4)]),
+            // a shot off armor: a bright ting
+            Cue::Glance => (0.012, vec![fade(notes(&[98.0, 103.0], Tri, 0.2, 2), 0.3)]),
             Cue::Cancel => (0.02, vec![fade(slide(60.0, 96.0, 30, Tri, 0.35, 0.2), 0.6), fade(slide(72.0, 108.0, 30, Pulse, 0.15, 0.0), 0.6)]),
         }
     }
 
-    pub const ALL: [Cue; 37] = [
+    pub const ALL: [Cue; 47] = [
         Cue::Cell,
         Cue::Shot,
         Cue::Kill,
@@ -144,6 +164,16 @@ mod synth {
         Cue::ShieldBreak,
         Cue::Barrier,
         Cue::Capsule,
+        Cue::Lay,
+        Cue::Missile,
+        Cue::Field,
+        Cue::Zap,
+        Cue::Puff,
+        Cue::Overheat,
+        Cue::Cooled,
+        Cue::Sunk,
+        Cue::Crash,
+        Cue::Glance,
         Cue::Bought,
         Cue::Cancel,
     ];

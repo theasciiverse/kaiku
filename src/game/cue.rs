@@ -61,4 +61,22 @@ pub enum Cue {
     Bought,
     /// a big ship sunk, and the enemy fire in the air with it
     Cancel,
+    /// a minelayer letting a mine go
+    Lay,
+    /// a lander's missile away
+    Missile,
+    /// a pylon pair's force field rising
+    Field,
+    /// a sparker's discharge
+    Zap,
+    /// a puffer puffing up, its spines thrown out
+    Puff,
+    /// the gun overheated and locked; cooled and ready again
+    Overheat,
+    Cooled,
+    /// a ship sunk by its signal; a wreck hitting the rock
+    Sunk,
+    Crash,
+    /// a shot glancing off an ironclad's armor
+    Glance,
 }

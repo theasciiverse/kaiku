@@ -111,10 +111,10 @@ pub fn words(sector: u32) -> Vec<&'static str> {
 /// Pod sprite size in dots (4×3 half-block pixels).
 pub const POD_W: f32 = 8.0;
 pub const POD_H: f32 = 6.0;
-const DRIFT: f32 = 16.0;
+/// How far a pod hovers up and down where it hangs, in dots.
+const POD_HOVER: f32 = 1.5;
 /// Shots a pod survives: enough to notice and ease off the trigger.
 pub const POD_HP: u8 = 3;
-const DRIFT_LOCKED: f32 = 8.0;
 
 #[derive(Clone, Debug)]
 pub struct Pod {
@@ -173,11 +173,13 @@ impl Pod {
     }
 
     /// `speed` is the tunnel's pace: pods drift with it.
-    pub fn update(&mut self, dt: f32, h: f32, speed: f32) {
+    /// Ages it and hovers it; `world` is how far the tunnel moved (dots):
+    /// a pod hangs where it is in the tunnel and passes with it.
+    pub fn update(&mut self, dt: f32, h: f32, world: f32) {
         self.age += dt;
         self.flash = (self.flash - dt).max(0.0);
-        self.x -= if self.locked { DRIFT_LOCKED } else { DRIFT * speed } * dt;
-        self.y = (self.base_y + (self.age * 1.6).sin() * 4.0).clamp(0.0, (h - POD_H).max(0.0));
+        self.x -= world;
+        self.y = (self.base_y + (self.age * 1.6).sin() * POD_HOVER).clamp(0.0, (h - POD_H).max(0.0));
         if self.x + POD_W < 0.0 {
             self.done = true;
         }
@@ -559,9 +561,9 @@ pub struct Drop {
     pub done: bool,
 }
 
-/// Drop size in dots (3×3 half-block pixels), and how they drift.
+/// Drop size in dots (3×3 half-block pixels), and how far one hovers.
 pub const DROP_SIZE: f32 = 6.0;
-const DROP_DRIFT: f32 = 14.0;
+const DROP_HOVER: f32 = 1.0;
 /// What drops: weighted toward bombs and weapons; a full shield is rare,
 /// since shield cells come on their own.
 const DROP_WEIGHTS: [(PowerUp, f32); KINDS] = [
@@ -611,7 +613,7 @@ impl Drop {
         (rng.unit() < chance).then(|| Drop::at(Loot::Cell, x, y))
     }
 
-    fn at(kind: Loot, x: f32, y: f32) -> Drop {
+    pub fn at(kind: Loot, x: f32, y: f32) -> Drop {
         let (x, y) = (x - DROP_SIZE / 2.0, y - DROP_SIZE / 2.0);
         Drop { kind, x, y, base_y: y, age: 0.0, vx: 0.0, vy: 0.0, wait: 0.0, done: false }
     }
@@ -647,8 +649,9 @@ impl Drop {
         Aabb::new(self.x - 2.0, self.y - 2.0, self.x + DROP_SIZE + 2.0, self.y + DROP_SIZE + 2.0)
     }
 
-    /// `speed` is the tunnel's pace: drops drift with it.
-    pub fn update(&mut self, dt: f32, h: f32, speed: f32) {
+    /// `world` is how far the tunnel moved (dots): once its tumble settles,
+    /// a drop hangs where it is in the tunnel and passes with it.
+    pub fn update(&mut self, dt: f32, h: f32, world: f32) {
         self.age += dt;
         self.wait = (self.wait - dt).max(0.0);
         // a tumble slows to a drift
@@ -657,8 +660,8 @@ impl Drop {
         let k = (2.5 * dt).min(1.0);
         self.vx -= self.vx * k;
         self.vy -= self.vy * k;
-        self.x -= DROP_DRIFT * speed * dt;
-        self.y = (self.base_y + (self.age * 2.4).sin() * 2.0).clamp(0.0, (h - DROP_SIZE).max(0.0));
+        self.x -= world;
+        self.y = (self.base_y + (self.age * 2.4).sin() * DROP_HOVER).clamp(0.0, (h - DROP_SIZE).max(0.0));
         if self.x + DROP_SIZE < 0.0 {
             self.done = true;
         }

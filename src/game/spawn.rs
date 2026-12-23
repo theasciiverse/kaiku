@@ -1,8 +1,9 @@
 //! When and what the war sends through the tunnel: a paced random script whose
-//! menu grows sector by sector. Sector 1 is scouts, gunships, skirmishes and
-//! interceptors; from sector 2 mines, lancers, jammers and cruisers join; from
-//! sector 3 carriers, and from sector 4 dreadnoughts (outside the boss
-//! sectors). Each sector also runs a little faster than the last.
+//! menu grows sector by sector. Sector 1 is scouts, gunships, skirmishes,
+//! interceptors, jellies and darters; from sector 2 mines, crawlers, lancers,
+//! jammers, cruisers, landers, pylon pairs, puffers and sparkers join; from
+//! sector 3 carriers, minelayers and catchers, and from sector 4 dreadnoughts
+//! (outside the boss sectors). Each sector also runs a little faster than the last.
 
 use super::enemy::{Enemy, Kind, Rank, Side};
 use super::rng::Rng;
@@ -26,6 +27,24 @@ enum Wave {
     Dreadnought,
     /// a line of wall crawlers, only where the tunnel has walls
     Crawlers,
+    /// a minelayer, sowing a field as it sweeps the tunnel
+    Minelayer,
+    /// a bloom of jellies, swimming in bursts
+    Jellies,
+    /// stop-and-go darters
+    Darters,
+    /// landers, coming down on the rock to fire missiles
+    Landers,
+    /// a pylon pair, ceiling and floor, with their force field
+    Pylons,
+    /// a puffer or two
+    Puffers,
+    /// a sparker or two
+    Sparkers,
+    /// two catchers and their spiked ball
+    Catchers,
+    /// an ironclad: only its signal, typed, sinks it
+    Ironclad,
 }
 
 impl Wave {
@@ -38,6 +57,15 @@ impl Wave {
             Wave::Interceptors if elapsed >= 15.0 => (1, 1.0),
             Wave::Mines => (2, 1.0),
             Wave::Crawlers => (2, 1.2),
+            Wave::Minelayer if elapsed >= 10.0 => (3, 0.6),
+            Wave::Jellies if elapsed >= 10.0 => (1, 0.9),
+            Wave::Darters if elapsed >= 25.0 => (1, 0.9),
+            Wave::Landers => (2, 0.8),
+            Wave::Pylons if elapsed >= 15.0 => (2, 0.6),
+            Wave::Puffers => (2, 0.8),
+            Wave::Sparkers => (2, 0.7),
+            Wave::Catchers if elapsed >= 12.0 => (3, 0.5),
+            Wave::Ironclad if elapsed >= 30.0 => (1, 0.5),
             Wave::Lancer => (2, 0.8),
             // jammers come while the echoes are about
             Wave::Jammer if (8.0..45.0).contains(&elapsed) => (2, 0.7),
@@ -55,13 +83,15 @@ impl Wave {
     }
 
     fn big(self) -> bool {
-        matches!(self, Wave::Carrier | Wave::Cruiser | Wave::Dreadnought)
+        matches!(self, Wave::Carrier | Wave::Cruiser | Wave::Dreadnought | Wave::Ironclad)
     }
 
     /// How many times it may come in a sector: the big ships are rare.
     fn limit(self, level: u32) -> usize {
         match self {
             Wave::Jammer | Wave::Carrier | Wave::Dreadnought => 1,
+            Wave::Minelayer | Wave::Pylons => 2,
+            Wave::Catchers | Wave::Ironclad => 1,
             Wave::Cruiser if level >= 4 => 2,
             Wave::Cruiser => 1,
             _ => usize::MAX,
@@ -69,7 +99,7 @@ impl Wave {
     }
 }
 
-const WAVES: [Wave; 11] = [
+const WAVES: [Wave; 20] = [
     Wave::Scouts,
     Wave::Gunship,
     Wave::Skirmish,
@@ -81,6 +111,15 @@ const WAVES: [Wave; 11] = [
     Wave::Cruiser,
     Wave::Dreadnought,
     Wave::Crawlers,
+    Wave::Minelayer,
+    Wave::Jellies,
+    Wave::Darters,
+    Wave::Landers,
+    Wave::Pylons,
+    Wave::Puffers,
+    Wave::Sparkers,
+    Wave::Catchers,
+    Wave::Ironclad,
 ];
 
 #[derive(Clone, Debug)]
@@ -103,6 +142,12 @@ impl Default for Spawner {
 }
 
 impl Spawner {
+    /// Sends nothing more: for tests that set the scene themselves.
+    #[cfg(test)]
+    pub fn hush(&mut self) {
+        self.next = f32::MAX;
+    }
+
     /// `level` is the sector number: it decides the menu and the pace.
     pub fn update(&mut self, dt: f32, w: f32, h: f32, level: u32, rng: &mut Rng, enemies: &mut Vec<Enemy>) {
         let walls = self.walls;
@@ -188,9 +233,11 @@ fn send(wave: Wave, w: f32, h: f32, level: u32, rng: &mut Rng, enemies: &mut Vec
         }
         Wave::Mines => {
             // a loose field across the tunnel
-            for i in 0..4 + more + (rng.unit() * 3.0) as usize {
+            // they hang in the tunnel, so they come at its pace: a field with
+            // room to weave through
+            for i in 0..3 + more + (rng.unit() * 2.0) as usize {
                 let y = row(rng, 6.0);
-                enemies.push(Enemy::of(Kind::Mine, side, w + 2.0 + i as f32 * 18.0 + rng.range(0.0, 10.0), y, 0.0, rng));
+                enemies.push(Enemy::of(Kind::Mine, side, w + 2.0 + i as f32 * 26.0 + rng.range(0.0, 12.0), y, 0.0, rng));
             }
         }
         Wave::Lancer => {
@@ -198,9 +245,72 @@ fn send(wave: Wave, w: f32, h: f32, level: u32, rng: &mut Rng, enemies: &mut Vec
             enemies.push(Enemy::of(Kind::Lancer, side, w + 2.0, y, hold, rng));
         }
         Wave::Jammer => {
-            // high or low, out of the main stream
-            let y = if rng.unit() < 0.5 { 2.0 } else { (h - 12.0).max(2.0) };
+            // high or low, at the very edge: it swings out from there
+            let y = if rng.unit() < 0.5 { 0.0 } else { (h - Kind::Jammer.size().1).max(0.0) };
             enemies.push(Enemy::of(Kind::Jammer, side, w + 2.0, y, rng.range(w * 0.65, w * 0.85), rng));
+        }
+        Wave::Minelayer => {
+            let hold = rng.range(w * 0.7, w * 0.85);
+            enemies.push(Enemy::of(Kind::Minelayer, side, w + 2.0, h / 2.0, hold, rng));
+        }
+        Wave::Jellies => {
+            // a bloom, drifting in loosely together
+            let mid = rng.range(h * 0.3, h * 0.7);
+            for i in 0..3 + more.min(3) + (rng.unit() * 2.0) as usize {
+                let y = (mid + rng.range(-h * 0.22, h * 0.22)).clamp(2.0, (h - 12.0).max(2.0));
+                enemies.push(Enemy::of(Kind::Jelly, side, w + 2.0 + i as f32 * 16.0 + rng.range(0.0, 10.0), y, 0.0, rng));
+            }
+        }
+        Wave::Darters => {
+            for i in 0..2 + more.min(2) + (rng.unit() * 2.0) as usize {
+                enemies.push(Enemy::of(Kind::Darter, side, w + 2.0 + i as f32 * 22.0, row(rng, 6.0), 0.0, rng));
+            }
+        }
+        Wave::Landers => {
+            // each picks its rock, high or low, and its spot along it
+            for i in 0..2 + more.min(1) {
+                let mut e = Enemy::of(Kind::Lander, side, w + 2.0 + i as f32 * 24.0, row(rng, 8.0), rng.range(w * 0.5, w * 0.9), rng);
+                e.ceiling = rng.unit() < 0.5;
+                enemies.push(e);
+            }
+        }
+        Wave::Pylons => {
+            // one on the ceiling, one on the floor, the same spot: a pair
+            let (link, hold) = (pair(rng), rng.range(w * 0.45, w * 0.75));
+            for ceiling in [true, false] {
+                let y = if ceiling { 0.0 } else { h - Kind::Pylon.size().1 };
+                let mut e = Enemy::of(Kind::Pylon, side, w + 2.0, y, hold, rng);
+                (e.ceiling, e.link) = (ceiling, link);
+                enemies.push(e);
+            }
+        }
+        Wave::Puffers => {
+            for i in 0..1 + usize::from(rng.unit() < 0.4 + 0.1 * more as f32) {
+                enemies.push(Enemy::of(Kind::Puffer, side, w + 2.0 + i as f32 * 40.0, row(rng, 18.0) + 4.0, 0.0, rng));
+            }
+        }
+        Wave::Sparkers => {
+            for i in 0..1 + usize::from(rng.unit() < 0.3 + 0.1 * more as f32) {
+                enemies.push(Enemy::of(Kind::Sparker, side, w + 2.0 + i as f32 * 50.0, row(rng, 22.0) + 6.0, 0.0, rng));
+            }
+        }
+        Wave::Catchers => {
+            // high and low, and the ball between them
+            let (link, hold) = (pair(rng), rng.range(w * 0.72, w * 0.86));
+            let (_, ch) = Kind::Catcher.size();
+            for ceiling in [true, false] {
+                let y = if ceiling { h * 0.1 } else { h * 0.9 - ch };
+                let mut e = Enemy::of(Kind::Catcher, side, w + 2.0, y, hold, rng);
+                (e.ceiling, e.link) = (ceiling, link);
+                enemies.push(e);
+            }
+            let mut ball = Enemy::of(Kind::Flail, side, w + 4.0, h * 0.1 + ch, 0.0, rng);
+            ball.link = link;
+            enemies.push(ball);
+        }
+        Wave::Ironclad => {
+            let (y, hold) = (row(rng, 14.0), rng.range(w * 0.6, w * 0.78));
+            enemies.push(Enemy::of(Kind::Ironclad, side, w + 2.0, y, hold, rng));
         }
         Wave::Carrier => {
             let y = rng.range(h * 0.2, (h * 0.8 - 16.0).max(h * 0.2));
@@ -216,6 +326,11 @@ fn send(wave: Wave, w: f32, h: f32, level: u32, rng: &mut Rng, enemies: &mut Vec
             enemies.push(Enemy::of(Kind::Dreadnought, side, w + 2.0, y, 0.0, rng));
         }
     }
+}
+
+/// A mark shared by the ships of a pair.
+fn pair(rng: &mut Rng) -> u32 {
+    (rng.next_u64() as u32) | 1
 }
 
 #[cfg(test)]
@@ -237,11 +352,16 @@ mod tests {
     #[test]
     fn the_menu_grows_sector_by_sector() {
         let one: Vec<Kind> = (0..6).flat_map(|seed| kinds(1, seed)).collect();
-        assert!(!one.iter().any(|k| matches!(k, Kind::Mine | Kind::Lancer | Kind::Jammer | Kind::Carrier)), "sector 1 stays simple");
-        let three: Vec<Kind> = (0..6).flat_map(|seed| kinds(3, seed)).collect();
-        for k in [Kind::Mine, Kind::Lancer, Kind::Jammer, Kind::Carrier] {
+        assert!(!one.iter().any(|k| matches!(k, Kind::Mine | Kind::Lancer | Kind::Jammer | Kind::Carrier | Kind::Minelayer)), "sector 1 stays simple");
+        let two: Vec<Kind> = (0..6).flat_map(|seed| kinds(2, seed)).collect();
+        assert!(!two.contains(&Kind::Minelayer), "minelayers from sector 3");
+        let three: Vec<Kind> = (0..12).flat_map(|seed| kinds(3, seed)).collect();
+        for k in [Kind::Mine, Kind::Lancer, Kind::Jammer, Kind::Carrier, Kind::Minelayer, Kind::Lander, Kind::Pylon, Kind::Puffer, Kind::Sparker, Kind::Catcher, Kind::Flail] {
             assert!(three.contains(&k), "{k:?} by sector 3");
         }
+        assert!(one.contains(&Kind::Jelly) && one.contains(&Kind::Darter), "jellies and darters from the start");
+        assert!(!one.iter().any(|k| matches!(k, Kind::Lander | Kind::Pylon | Kind::Puffer | Kind::Sparker | Kind::Catcher)));
+        assert!(!two.contains(&Kind::Catcher), "catchers from sector 3");
     }
 
     #[test]

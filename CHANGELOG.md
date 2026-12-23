@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-23)
 
 ### Play
 - Three levels, chosen on a card after the controls (arrows or the first
@@ -15,6 +15,54 @@
   untouched for 4 s (unless empty); and a power-up that isn't a shield
   comes as one by a chance of 0.15 or 0.3.
 - The level shows on the route map and in the end-of-run summary.
+- Outcrops instead of spires: boulders, heaps of boulders, long shelves that
+  narrow the tunnel and pinches from both sides, reaching in less than the
+  spires did (22% of the field at most, was 28%), in their own look in
+  rock, ice and the wreckage, and drawn with a bevel so they look round.
+- The enemy fleet keeps to the open tunnel, easing round the rock ahead.
+  Jammers lurk under the rock at the edges (drawn beneath it, their rings
+  showing) and swing out 40% of the field and back every seven seconds or
+  so, to be shot.
+- Mines, power-up pods and the power-ups ships leave hang where they are in
+  the tunnel, hovering a little, and pass with it as it scrolls (they used
+  to drift on their own, slower than the tunnel). Mine fields are a little
+  smaller and looser to match.
+- Minelayers, from sector 3: one holds on the right sweeping the tunnel top
+  to bottom, letting a mine go about every second, a zigzag field to fly
+  through.
+- Seven new kinds of enemy, with art of their own and Braille effects:
+  - **Jellies** (sector 1): blooms of glowing jellyfish trailing waving
+    tendrils, swimming in sudden strokes and gliding to a stop.
+  - **Darters** (sector 1): a sudden dash, a dead stop, a new heading, now
+    and then a shot.
+  - **Landers** (sector 2): fly in and come down on the rock, then stay with
+    it and send slow homing missiles after you, which your fire can shoot
+    down.
+  - **Pylon pairs** (sector 2): crawl in on the ceiling and the floor, line
+    up and raise a shimmering force field between them, on and off; it
+    stops the ship and shots, until one pylon is shot down.
+  - **Puffers** (sector 2): swell into a ball of spines when you come near,
+    throwing ten out all round.
+  - **Sparkers** (sector 2): crackle, then discharge jagged bolts all round
+    them; they hurt only while discharging.
+  - **Catchers** (sector 3): two throw a spiked ball between them in a wide
+    swing toward you; down one, and the ball flies off loose.
+- The autopilot waits out force fields while shooting at their pylons, and
+  keeps clear of sparkers and the swinging ball.
+- Gun heat: the gun heats as it fires (about 6.7 s of steady fire), shown
+  by a HEAT bar in the HUD and a glow at the muzzle. Ease off and it cools
+  fast; overheat it and it locks, steaming, until it has cooled all the way
+  down, more slowly. Missiles stop with it; drones fly on. Rapid fire heats
+  it no faster; a laser and spread a little. Cadet and pilot guns run cooler.
+- Intercepts: typing is the second gun. Many enemy ships carry a signal, a
+  word in its own magenta, scrambled far off and clearing as the ship comes
+  near. Type it back: each letter flies at the ship, and the last one sinks
+  it. A sunk ship burns, smokes and falls, crushing lighter ships it falls
+  through, and blows up on the rock; it pays half again its points.
+- Ironclads, from sector 1: armored warships every shot glances off. Only
+  their signal, typed back, sinks them.
+- The autopilot rests the trigger short of overheating and when nothing is
+  ahead, and types back the signals it can read.
 
 ## 1.1.0 (2026-12-22)
 

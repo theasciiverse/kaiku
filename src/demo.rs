@@ -3,10 +3,14 @@
 //! never peeks at which gate is true. It reads the receiver's verdicts as a
 //! player would. It weaves away from fire and beams, slips past big hulls,
 //! keeps off the walls, picks up drops, shoots rift maws from outside their
-//! pull, holds its fire when a pod is in front of it, types echoes and pod
+//! pull, types back the enemy signals it can read, fires when there's
+//! something ahead and rests the trigger before
+//! the gun overheats, waits out force fields while shooting at their pylons, backs off
+//! from a crackling sparker and a swinging flail, holds its fire when a pod is in front of it, types echoes and pod
 //! words at a human pace, and bombs a crowded screen.
 
 use crate::game::echo::{EchoState, Verdict};
+use crate::game::enemy::{Kind, SPARK_REACH};
 use crate::game::sector::Phase;
 use crate::game::shot::Owner;
 use crate::game::typing::Target;
@@ -29,6 +33,8 @@ pub struct Moves {
 #[derive(Default)]
 pub struct Autopilot {
     weave: f32,
+    /// resting the trigger to let the gun cool
+    resting: bool,
 }
 
 impl Autopilot {
@@ -96,6 +102,31 @@ impl Autopilot {
         if let Some(y) = danger {
             dy = if y > sy { -1.0 } else { 1.0 };
         }
+        // the swinging ball: out of its way
+        for e in game.enemies.iter().filter(|e| e.kind == Kind::Flail && e.hp > 0) {
+            let (fx, fy) = e.aabb().center();
+            if (-10.0..50.0).contains(&(fx - ship.x1)) && (fy - sy).abs() < 14.0 {
+                dy = if fy > sy { -1.0 } else { 1.0 };
+            }
+        }
+        // a sparker crackling or discharging: keep away from it
+        for e in game.enemies.iter().filter(|e| e.hp > 0 && e.shock().is_some()) {
+            let (cx, cy) = e.aabb().center();
+            if (cx - sx).hypot(cy - sy) < SPARK_REACH + 18.0 {
+                dx = if cx > sx { -1.0 } else { 1.0 };
+                dy = if cy > sy { -1.0 } else { 1.0 };
+            }
+        }
+        // a force field ahead: line up on its low pylon to shoot it, and
+        // hold back while the field is up
+        if let Some(&(x, _, y1, live)) = game.fields().iter().filter(|f| f.0 > ship.x1 - 2.0).min_by(|a, b| a.0.total_cmp(&b.0)) {
+            if x - ship.x1 < 70.0 {
+                dy = ((y1 + 4.0 - sy).clamp(-8.0, 8.0) / 8.0).clamp(-1.0, 1.0);
+                if x - ship.x1 < 26.0 && (live || x - ship.x1 < 12.0) {
+                    dx = -1.0;
+                }
+            }
+        }
         // a big hull bearing down on its row: slip past on the roomier side
         for e in game.enemies.iter().filter(|e| e.kind.big() && e.hp > 0) {
             let b = e.aabb();
@@ -106,7 +137,7 @@ impl Autopilot {
                 dy = if (above && room_up) || !room_down { -1.0 } else { 1.0 };
             }
         }
-        // a spire ahead: steer for the gap beside its tip
+        // an outcrop ahead: steer for the gap beside it
         let (mut ahead_top, mut ahead_bottom) = (0.0f32, 0.0f32);
         for k in 0..10 {
             let (t, d) = game.terrain.depth(ship.x0 + k as f32 * 4.0);
@@ -127,7 +158,15 @@ impl Autopilot {
         }
         // hold fire when a pod is in the line of fire
         let pod_ahead = game.pods.iter().any(|p| p.x > sx && (p.y + 3.0 - sy).abs() < 7.0);
-        m.controls = Controls { dx, dy, fire: !pod_ahead };
+        // feather the trigger: rest it before the gun overheats, until it's cool
+        if game.ship.heat > 0.85 {
+            self.resting = true;
+        } else if game.ship.heat < 0.3 {
+            self.resting = false;
+        }
+        // and with nothing in front to shoot, let it cool
+        let target = game.enemies.iter().any(|e| e.hp > 0 && !e.kind.armored() && e.x > sx && e.x < game.w && (e.aabb().center().1 - sy).abs() < 24.0) || game.maws.iter().any(|m| m.x > sx && m.x < game.w);
+        m.controls = Controls { dx, dy, fire: target && !pod_ahead && !self.resting };
         let crowd = game.enemies.iter().filter(|e| e.x < game.w).count();
         m.enter = crowd >= 7 && game.powers.bombs > 0;
         if game.tick.is_multiple_of(TYPE_EVERY) {
@@ -142,7 +181,8 @@ impl Autopilot {
             let echo = game.sector.echoes.iter().find(|e| e.id == id).and_then(Target::next_letter);
             let pod = game.pods.iter().find(|p| p.id == id).and_then(Target::next_letter);
             let shelf = game.shelf.iter().find(|s| s.id() == id).and_then(Target::next_letter);
-            if let Some(c) = echo.or(pod).or(shelf) {
+            let signal = game.enemies.iter().find(|e| e.live() && e.id() == id).and_then(Target::next_letter);
+            if let Some(c) = echo.or(pod).or(shelf).or(signal) {
                 return Some(c);
             }
         }
@@ -150,6 +190,12 @@ impl Autopilot {
         let pod = game.pods.iter().filter(|p| p.live() && p.x < edge).min_by(|a, b| a.x.total_cmp(&b.x));
         if let Some(p) = pod {
             return Target::next_letter(p);
+        }
+        // an enemy's signal, once near enough to read: the nearest
+        let me = game.ship.center();
+        let signal = game.enemies.iter().filter(|e| e.live() && e.x < edge && crate::game::intercept::clarity(me, e.aabb().center()) > 0.6).min_by(|a, b| a.x.total_cmp(&b.x));
+        if let Some(e) = signal {
+            return Target::next_letter(e);
         }
         // shopping: the dearest thing it can afford and hasn't got
         let owned = game.powers.owned();

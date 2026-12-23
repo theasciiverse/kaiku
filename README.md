@@ -49,7 +49,7 @@ To build it yourself: `cargo run --release`.
 The pad rumbles: hard when you're hit, big for bombs and jumps, and a small
 pulse when comms decodes an echo or claims a power-up.
 
-The keyboard (comms) types the echoes and power-up words; it can still fly
+The keyboard (comms) types the echoes, power-up words and enemy signals; it can still fly
 too, so one player can do it all. Only SDL-mapped pads are used;
 `KAIKU_ANY_PAD=1` accepts any.
 
@@ -69,12 +69,31 @@ too, so one player can do it all. Only SDL-mapped pads are used;
   while. Hits wear power-ups off, the newest first: it tumbles away, and you
   can fly into it to catch it again, if a veteran ship doesn't take it
   first. The more you carry, the fewer come, and the faster it all goes.
+- **Intercepts:** many enemy ships carry a signal, a word in magenta,
+  scrambled far off and clearing as they close in. Type it back and each
+  letter flies at the ship; the last one sinks it, burning and falling onto
+  the rock, crushing what it falls through. **Ironclads** shrug off every
+  shot: only their signal sinks them. Typing never heats the gun.
+- **Gun heat:** the HEAT bar fills as the gun fires. Ease off and it cools
+  fast; let it overheat and it locks, steaming, until it has cooled right
+  down.
 - **Shields:** further on, ships come with a ring of dots round them that
   you have to shoot away before the hull takes a hit.
-- **Spires** reach in from the walls from sector 2: stalactites,
-  stalagmites, icicles and girders to fly round, and the tunnel narrows
-  sector by sector. Rock stops shots. Some sectors are open space.
+- **Outcrops** bulge in from the walls from sector 2: boulders, heaps of
+  them, long shelves that narrow the tunnel and pinches from both sides,
+  and the tunnel narrows sector by sector. The enemy fleet flies round them
+  too; only jammers lurk under the rock, swinging out to be shot. Rock
+  stops shots. Some sectors are open space.
 - **Wall crawlers** creep along the ceiling and floor and fire up at you.
+- **Minelayers** sweep the tunnel sowing mines. Mines, like power-ups,
+  hang where they are in the tunnel and pass as it scrolls.
+- **Landers** come down on the rock and send homing missiles after you
+  (shoot them down); **pylon pairs** on ceiling and floor raise a force
+  field between them, on and off; **puffers** swell into balls of spines
+  as you come near; **catchers** throw a spiked ball between them in a
+  wide swing; **sparkers** crackle, then discharge all round them;
+  **darters** stop and go; and glowing **jellies** swim in bursts,
+  trailing their tendrils.
 - **The armory:** ships you shoot down leave capsules; type a power-up's
   word in the armory panel to buy it.
 - **Flagships** lose their lance, guns, hangar and engines one by one as

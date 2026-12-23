@@ -35,8 +35,10 @@ A **sector** is one stage: one tunnel between two portals.
    sides cross it: some hunt you, some fight each other, and some just pass
    through, firing. You move and shoot. This is the plain shmup, at about
    60-90 seconds a sector *(default)*.
-2. **Power-ups.** Now and then a power-up pod drifts in, carrying a short
-   word. Type the word to claim it. Shooting a pod destroys it, so keep your
+2. **Power-ups.** Now and then a power-up pod comes in, carrying a short
+   word. Pods, like mines and the power-ups ships leave, hang where they are
+   in the tunnel, hovering a little, and pass with it as it scrolls: type the
+   word before it's gone. Type the word to claim it. Shooting a pod destroys it, so keep your
    fire off it.
 3. **Echoes.** Partway through, the receiver catches echoes: transmission
    snippets drifting across the field, garbled and flickering (see "Echoes").
@@ -92,7 +94,8 @@ A **sector** is one stage: one tunnel between two portals.
 
 ## Typing as a skill curve
 
-Enemy fleets don't carry words; only **power-ups** and **echoes** do.
+**Power-ups**, **echoes** and, since the intercepts, many **enemy ships**
+carry words (see "Intercepts" below).
 - **Power-up words follow a typing-tutor curve:**
   - Early sectors use home-row words ("lads", "flask").
   - Then the top row ("quiet", "power").
@@ -105,11 +108,45 @@ Enemy fleets don't carry words; only **power-ups** and **echoes** do.
 - **First-letter rule (ZType):** no two live typing targets on screen share
   a first letter, so one key always names one target.
 
+## Intercepts: typing is the second gun
+
+- **Signals:** many enemy ships carry an intercepted signal, a word in its
+  own magenta over (or under) the ship. Far off it is scrambled; it clears
+  as the ship comes near (fully within 60 dots, fully scrambled beyond 170),
+  so to read it you let the ship close in. Type its first letter to lock on
+  (the same first-letter rule as echoes and pods); each right letter flies
+  from your nose at the ship, glowing.
+- **Sinking:** when the last letter lands, the ship is sunk: it burns,
+  smokes and falls, drifting back with the tunnel, wrecks any lighter ship
+  it falls through, and blows up on the rock (or at the bottom of open
+  space). A sunk ship pays half again its points, and leaves what a kill
+  would.
+- **Who carries one:** the warships (cruisers, carriers, dreadnoughts) and
+  ironclads always, a long word (8 to 12 letters); lancers, minelayers,
+  catchers and jammers three times in five, a medium word; gunships,
+  interceptors, landers, puffers, sparkers and pylons half the time, a short
+  one. Never more than four of the lighter ships at once; never the small fry
+  (scouts, mines, crawlers, darters, jellies) or the flagships. Signals walk
+  the keyboard like the power-up words (`data/intercepts.txt`).
+- **Ironclads** (from sector 1, 30 s in; once a sector): an armored warship
+  that holds the right for 26 s, firing its four turrets and a fan, turn
+  about. Every shot glances off its armor in sparks; a bomb only dents it.
+  Only its signal, typed back, sinks it.
+- **Typing never heats the gun.** When the gun runs hot, type.
+
 ## Combat
 
 - **Ship:** moves freely in the field, with a small hitbox (visibly smaller
   than the sprite).
 - **Fire:** Space fires the main gun forward. Power-ups upgrade it.
+- **Gun heat:** the gun heats while it fires, about 6.7 s of steady fire to
+  overheat (a little sooner with a laser or spread; rapid fire heats it no
+  faster), shown by the HEAT bar in the HUD, cool green to red, and by a
+  glow at the muzzle. Let go of the trigger and it cools fast (in about a
+  second from nearly full). Hold on until it overheats and the gun locks,
+  hissing and steaming, with the bar flashing red, until it has vented all
+  the way down at less than half that pace (2.5 s); missiles stop with it,
+  drones fly on. Cadet guns run at 0.6 of the heat, pilot at 0.8.
 - **Getting hit:** a shield bar absorbs hits (a bullet takes a quarter, a
   ram or a beam half, a wall scrape a tenth). When it's empty the next hit
   costs a life. You start with 3 lives and respawn in place, with brief
@@ -128,12 +165,20 @@ Enemy fleets don't carry words; only **power-ups** and **echoes** do.
   | Scout | 1 | snaking lines, occasional shots |
   | Gunship | 1 | holds on the right and fires aimed shots |
   | Interceptor | 1 | lines up on your row, flashing (the tell), then dashes |
-  | Mine | 2 | drifts with the tunnel; destroyed by anyone, bursts into eight shards |
+  | Jelly | 1 (from 10 s) | a bloom of three to six glowing jellyfish trailing waving tendrils; each swims in strokes, a sudden push every 1.4 s and a glide to a near stop; never fires; 2 hits |
+  | Darter | 1 (from 25 s) | all stop and go: a 0.22 s dash at 150 dots a second, a dead stop of 0.6 s, a new heading (on along the tunnel, up, down, or at you), now and then a shot from the stop; 2 hits |
+  | Mine | 2 | hangs where it is in the tunnel and passes with it, hovering a little; in loose fields of three to six; destroyed by anyone, bursts into eight shards |
   | Lancer | 2 | a dotted warning line along its row, then a beam |
-  | Crawler | 2 (where there are walls) | lines of two to four clinging to the ceiling or floor, crawling over the spires, firing aimed shots |
-  | Jammer | 2 | never fires; while it's on screen every echo garbles more; shoot it down |
+  | Crawler | 2 (where there are walls) | lines of two to four clinging to the ceiling or floor, crawling over the outcrops, firing aimed shots |
+  | Jammer | 2 | never fires; while it's on screen every echo garbles more; lurks at the top or bottom edge, under the rock where there is rock (drawn beneath it, its rings showing), and swings out 40% of the field and back about every seven seconds: shoot it then |
+  | Lander | 2 | two or three fly in, each to its spot, and come down onto the rock (or the edge of open space), legs splayed; down, it stays with the rock and passes with the tunnel, and sends a homing missile every three seconds or so: slow, turning gently after you until it's past you, and your fire can shoot it down (50 points); 4 hits |
+  | Pylon pair | 2 (from 15 s) | one on the ceiling, one on the floor, crawling in together; lined up, they crackle for a second, then raise a force field between them for 2.6 s, off for 1.6 s, round again for 15 s, then crawl away. The field stops the ship (it hurts) and everyone's shots; shoot either pylon down and it's gone; 5 hits each, at most two pairs a sector |
+  | Puffer | 2 | drifts in small, bobbing; come within 38 dots and it swells (spines standing out) into a ball half again as big, throwing ten spines out all round at its fullest; it stays puffed 2 s and slowly goes down; 4 hits |
+  | Sparker | 2 | drifts through crackling: quiet 1.5 s, sparks jumping round it for 0.8 s (the tell), then a discharge of jagged bolts out to 20 dots for half a second; it hurts only while it discharges; 4 hits |
   | Cruiser | 2 | heavy: holds the right in a slow sweep; fires both turrets at once, then a fan from its prow, turn about; 16 hits; once a sector, twice from sector 4 |
   | Carrier | 3 | capital ship: crosses slowly, fires fans, launches scouts |
+  | Catchers | 3 (from 12 s) | two hold high and low on the right and throw a spiked ball between them: held half a second, then a 1.3 s throw that bows 44 dots out toward you. The ball hurts and swings on (10 hits to break it); shoot a catcher down and the ball flies off loose along the tunnel; 5 hits each, once a sector |
+  | Minelayer | 3 | holds on the right for 14 s sweeping the tunnel top to bottom, letting a mine go about every second: they stay where they were laid, a zigzag field to fly through; 5 hits, at most two a sector |
   | Dreadnought | 4 (not in boss sectors) | a battleship a third of the tunnel long: crosses in about 22 s; its six turrets ripple aimed fire down the hull, then a warned beam from its prow; 48 hits; a bomb takes 20 off it; sunk, it leaves two power-ups and a shield cell |
   | Flagship | 3, 6, 9... | the boss: holds the right and sweeps up and down; rests, then a burst of three aimed shots, a barrage of seven, a warned beam along its row, two launches, round again; faster under a third of its hull |
 
@@ -153,8 +198,11 @@ Enemy fleets don't carry words; only **power-ups** and **echoes** do.
   Seasoned ships pay half as much again in points (elites double), but
   drop no more than line ships: power-ups are what carry you through. The
   probe (`probe_survival_per_sector`, 120 seeds, a pilot that weaves, looks
-  ahead for spires, and claims nothing but what it flies into): 183 s in
-  sector 1, 89 s in 2, 65 s in 3, 39 s in 5.
+  ahead for outcrops, rests the trigger short of overheating, types nothing
+  and claims nothing but what it flies into): 96 s in sector 1, 66 s in 2,
+  50 s in 3, 35 s in 5 (161, 89, 67 and 37 before the gun heated and
+  ironclads came; 183, 95, 70 and 42 before mines, pods and drops hung in
+  the tunnel and minelayers came).
 
   **Shields:** from sector 2 some ships carry a shield, a ring of Braille
   dots round the hull that draws itself on as the ship arrives. It soaks up
@@ -185,7 +233,7 @@ Enemy fleets don't carry words; only **power-ups** and **echoes** do.
   **Wall crawlers** (from sector 2, only where there are walls): small
   legged things in lines of two to four, clinging to the ceiling or the
   floor and crawling along it a little faster than the tunnel, up and over
-  the spires. Two hits each; they fire an aimed shot every few seconds.
+  the outcrops. Two hits each; they fire an aimed shot every few seconds.
 
   **The big ships** (carrier, cruiser, dreadnought, flagship) can't be
   rammed: their hulls are solid. Flying into one costs a ram's worth of
@@ -200,15 +248,25 @@ Enemy fleets don't carry words; only **power-ups** and **echoes** do.
   narrows as you go. From sector 4 about one sector in five is open space
   with no walls at all, a breather. Scraping a wall costs a little shield
   and pushes you off. Rock stops shots, everyone's.
-- **Spires:** from sector 2 the walls reach in too: lumpy, lopsided
-  stalactites and stalagmites in rock, clusters of icicles in ice, broken
-  girders in the wreckage. Each keeps its shape as it scrolls past (it is
-  built on the tunnel's own pixel grid). Each 64-dot stretch of tunnel may
-  hold one, from the top or the bottom; 35% of stretches in sector 2, 8%
-  more each sector up to 70%. A spire reaches out past the wall by a fifth
-  of the field at first, 28% at most; beside one there is always more than
-  a third of the field open. Flying into the side of a spire pushes you
-  back along the tunnel (never out to its tip), at a scrape's cost.
+- **The fleet keeps to the tunnel:** every ship but the jammers and the
+  crawlers flies the open passage. It steps aside from its own path to
+  pass the rock, looking 16 dots ahead and behind so it eases round an
+  outcrop rather than jumping, and is never inside the rock where it is;
+  where the passage is narrower than the ship, it keeps to the middle.
+- **Outcrops:** from sector 2 the rock bulges in from the walls too, as
+  boulders, heaps of them (a big one with two smaller leaning on it), long
+  flat-topped shelves that narrow the tunnel for a stretch, and pinches,
+  shelves from the top and bottom at once. In rock they are lumpy and
+  gritty, in ice smooth drifts and blocks, in the wreckage square hulks and
+  slabs in plates. Drawn with a bevel, lit at the rim and darker within, so
+  they look round. Each keeps its shape as it scrolls past (it is built on
+  the tunnel's own pixel grid). Each 96-dot stretch of tunnel may hold one;
+  45% of stretches in sector 2, 7% more each sector up to 75%. One reaches
+  out past nothing by the wall's depth and up to 16% of the field more at
+  first, 22% at most; a shelf reaches 70% of that, a pinch half from each
+  side. Beside one there is always more than a third of the field open.
+  Flying into the side of an outcrop pushes you back along the tunnel
+  (never out to its top), at a scrape's cost.
 - **Drops:** ships you shoot down sometimes leave a power-up (a pulsing
   diamond) or a shield cell (a small cyan cross: one segment of the ten
   back), collected by flying into them. Bigger ships leave more; a carrier
@@ -230,9 +288,12 @@ Enemy fleets don't carry words; only **power-ups** and **echoes** do.
   glow; type one to buy it. Echoes and pods have first claim on a letter,
   and new pods never start with a letter the armory could sell.
   Measured with the autopilot (it types, claims, catches and shops; 30
-  seeds, five minutes from sector 1): it carries 3.9 on average (5.2 before
-  the fight for power-ups, 3.1 with it but no armory), holds four after
-  about two minutes, and loses 0.20 lives a minute.
+  seeds, five minutes from sector 1; it rests the trigger short of
+  overheating and when nothing is ahead, and types back the signals it can
+  read): it carries 3.7 on average (5.2 before the fight for power-ups, 3.1
+  with it but no armory), holds four after about two minutes, and loses 0.23
+  lives a minute (0.14 before the gun heated, 0.28 with heat but before
+  signals could be typed).
 - **The drive:** the more you carry, the faster it all goes. The drive
   follows what's held (eight weapon power-ups for the full drive), easing
   in and out at about a third a second; at full drive the tunnel runs half
@@ -296,9 +357,9 @@ with hands off the arrows, still firing; seconds survived, capped at 300):
 
 | | sector 1 | 2 | 3 | 5 |
 |---|---|---|---|---|
-| cadet | 300 | 287 | 288 | 230 |
-| pilot | 207 | 150 | 141 | 68 |
-| ace | 46 | 45 | 40 | 32 |
+| cadet | 293 | 255 | 256 | 193 |
+| pilot | 131 | 118 | 104 | 68 |
+| ace | 47 | 49 | 40 | 31 |
 
 ## The route home
 

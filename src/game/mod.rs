@@ -7,6 +7,7 @@ pub mod echo;
 pub mod enemy;
 pub mod flow;
 pub mod fx;
+pub mod intercept;
 pub mod home;
 pub mod intro;
 pub mod level;
@@ -92,6 +93,10 @@ const FOCUS_HOLD: f32 = 1.6;
 const FOCUS_EASE: f32 = 0.5;
 /// The easier levels' shield recharges after this long untouched.
 const RECHARGE_AFTER: f32 = 4.0;
+/// How far ahead and behind (dots) a ship looks for rock in its way, and
+/// how quickly it steps aside (a rate a second).
+const ROCK_LOOK: f32 = 16.0;
+const ROCK_DODGE: f32 = 4.0;
 /// Scraping a tunnel wall: a nag, not a bullet.
 const SCRAPE_DAMAGE: f32 = 0.1;
 /// Every this many sectors is a boss sector: a fleet's flagship comes, and
@@ -108,6 +113,18 @@ pub const TURN_TIME: f32 = 1.6;
 /// How long a receiver note stays up, in seconds.
 const NOTE_TIME: f32 = 6.0;
 const MISSILE_SPEED: f32 = 170.0;
+/// A lander's missile: slower than yours, turning gently, and it stops
+/// turning once past the ship. Your fire can shoot it down.
+const ENEMY_MISSILE_SPEED: f32 = 58.0;
+const ENEMY_MISSILE_TURN: f32 = 0.22;
+const MISSILE_POINTS: u32 = 50;
+/// How fast a lander comes down onto the rock, dots a second.
+const LANDER_DROP: f32 = 30.0;
+/// A puffer's spines, thrown out all round.
+const SPINES: usize = 10;
+/// A force field or a discharge touching the ship.
+const FIELD_DAMAGE: f32 = 0.5;
+const SHOCK_DAMAGE: f32 = 0.4;
 /// How fast the magnet draws a drop in, dots per second.
 const MAGNET_PULL: f32 = 110.0;
 /// How fast the war slides away behind you while space folds.
@@ -135,7 +152,7 @@ impl Aabb {
         self.x0 <= o.x1 && o.x0 <= self.x1 && self.y0 <= o.y1 && o.y0 <= self.y1
     }
 
-    fn center(&self) -> (f32, f32) {
+    pub fn center(&self) -> (f32, f32) {
         ((self.x0 + self.x1) / 2.0, (self.y0 + self.y1) / 2.0)
     }
 }
@@ -168,6 +185,11 @@ pub struct Game {
     pub shots: Vec<Shot>,
     pub enemies: Vec<Enemy>,
     pub particles: Vec<Particle>,
+    /// typed letters on their way to the ships whose signals they answer,
+    /// and ships sunk by typing, burning and falling
+    pub letters: Vec<intercept::Letter>,
+    pub wrecks: Vec<intercept::Wreck>,
+    next_signal: u32,
     pub stars: Starfield,
     pub score: u32,
     /// the best score ever, as loaded at start; `record` once this run beats it
@@ -259,6 +281,9 @@ impl Game {
             shots: Vec::new(),
             enemies: Vec::new(),
             particles: Vec::new(),
+            letters: Vec::new(),
+            wrecks: Vec::new(),
+            next_signal: intercept::FIRST_ID,
             stars: Starfield::default(),
             score: 0,
             best: 0,
@@ -472,6 +497,9 @@ impl Game {
             self.might += (full - self.might) * (MIGHT_EASE * DT).min(1.0);
         }
         let speed = self.pace();
+        // how far the tunnel moves this tick: what hangs in it (mines, pods,
+        // drops) moves with it
+        let world = if flying { terrain::SCROLL * speed * DT } else { 0.0 };
         let streak = match self.state {
             State::Turn => 6.0,
             State::Cockpit => 0.0,
@@ -538,8 +566,27 @@ impl Game {
             fx::burst(&mut self.particles, cx - 4.0, cy, 2, 6.0, Tint::Player, &mut self.rng);
         }
         let interval = if self.powers.rapid { 0.06 } else { 0.11 };
+        // the heavier the gun, the hotter it runs: a little for a laser, a
+        // little for each step of spread; rapid fire heats it no faster
+        let laser = if self.powers.laser { 1.1 } else { 1.0 };
+        let heat = ship::HEAT_RATE * interval * tuning.heat * laser * (1.0 + 0.08 * self.powers.spread as f32);
         let was = (self.ship.x, self.ship.y);
-        let fired = self.state == State::Flight && self.ship.update(c, DT, self.w, self.h, interval);
+        let hot = self.ship.overheated;
+        let fired = self.state == State::Flight && self.ship.update(c, DT, self.w, self.h, interval, heat);
+        if self.state == State::Flight && hot != self.ship.overheated {
+            if hot {
+                self.cues.push(Cue::Cooled);
+            } else {
+                self.cues.push(Cue::Overheat);
+                self.power_note = Some(("gun overheated · venting".to_string(), 2.0));
+                log::debug!("gun overheated");
+            }
+        }
+        // venting: steam off the gun
+        if self.state == State::Flight && self.ship.overheated && self.tick.is_multiple_of(2) {
+            let (x, y) = self.ship.nose();
+            fx::steam(&mut self.particles, x - 4.0, y - 2.0, &mut self.rng);
+        }
         self.ship_v = ((self.ship.x - was.0) / DT, (self.ship.y - was.1) / DT);
         if fired {
             let (x, y) = self.ship.nose();
@@ -557,7 +604,7 @@ impl Game {
         }
         // missiles: a pair from the wings every so often while the gun fires,
         // and one from each drone
-        if self.state == State::Flight && self.powers.missiles && c.fire && self.powers.missile_in <= 0.0 {
+        if self.state == State::Flight && self.powers.missiles && c.fire && !self.ship.overheated && self.powers.missile_in <= 0.0 {
             self.powers.missile_in = powerup::MISSILE_EVERY;
             let (x, y) = (self.ship.x + 8.0, self.ship.y);
             for (dy, vy) in [(0.0, -60.0), (ship::SHIP_H, 60.0)] {
@@ -682,7 +729,7 @@ impl Game {
         self.maws.retain(|m| !m.done);
         if self.state == State::Flight {
             let was = self.sector.phase;
-            let pod_letters: Vec<char> = self.pods.iter().filter(|p| p.live()).filter_map(Target::next_letter).collect();
+            let pod_letters: Vec<char> = self.pods.iter().filter(|p| p.live()).filter_map(Target::next_letter).chain(self.enemies.iter().filter(|e| e.live()).filter_map(Target::next_letter)).collect();
             let verdicts: Vec<_> = self.sector.echoes.iter().map(|e| e.verdict()).collect();
             self.sector.update(war_dt, self.w, self.h, &pod_letters, &mut self.rng);
             for (e, before) in self.sector.echoes.iter().zip(verdicts) {
@@ -698,13 +745,32 @@ impl Game {
             self.enter_portal();
         }
         let target_y = self.ship.center().1;
+        // the ship, for the kinds that watch it (nowhere near, unless flying)
+        let watched = if self.state == State::Flight { self.ship.center() } else { (-1000.0, -1000.0) };
         for i in 0..self.enemies.len() {
             let beam = self.enemies[i].beam().map(|b| b.live);
+            let (field, shock) = (self.enemies[i].field(), self.enemies[i].shock());
+            // its own path, then stepped aside from the rock
+            let dodge = self.enemies[i].dodge;
+            self.enemies[i].y -= dodge;
+            self.enemies[i].ship = watched;
             let action = self.enemies[i].update(act_dt, self.w, self.h, target_y, &mut self.rng);
+            // mines and landed landers stay where they are in the tunnel
+            if self.enemies[i].kind == Kind::Mine || self.enemies[i].landed() {
+                self.enemies[i].x -= world;
+            }
+            self.keep_off_rock(i, act_dt);
             match (beam, self.enemies[i].beam().map(|b| b.live)) {
                 (None, Some(false)) => self.cues.push(Cue::Warning),
                 (Some(false), Some(true)) => self.cues.push(Cue::Beam),
                 _ => {}
+            }
+            // one pylon of a pair speaks for both
+            if self.enemies[i].ceiling && field != Some(true) && self.enemies[i].field() == Some(true) && self.enemies[i].x < self.w {
+                self.cues.push(Cue::Field);
+            }
+            if shock != Some(true) && self.enemies[i].shock() == Some(true) {
+                self.cues.push(Cue::Zap);
             }
             match action {
                 Action::None => {}
@@ -721,6 +787,38 @@ impl Game {
                     let at = self.enemies[i].gun(k as usize);
                     self.enemy_fires_from(i, at);
                 }
+                Action::Lay => {
+                    let e = &self.enemies[i];
+                    let (w, h) = e.kind.size();
+                    let (x, y, side) = (e.x + w - 4.0, e.y + h - 4.0, e.side);
+                    let mine = Enemy::of(Kind::Mine, side, x, y, 0.0, &mut self.rng);
+                    self.enemies.push(mine);
+                    // never laid into the rock
+                    self.keep_off_rock(self.enemies.len() - 1, act_dt);
+                    self.cues.push(Cue::Lay);
+                }
+                Action::Missile => {
+                    // up or down off the rock first, then it turns after you
+                    let e = &self.enemies[i];
+                    let (w, h) = e.kind.size();
+                    let (x, y) = (e.x + w / 2.0, if e.ceiling { e.y + h } else { e.y });
+                    let vy = if e.ceiling { ENEMY_MISSILE_SPEED } else { -ENEMY_MISSILE_SPEED };
+                    let side = e.side;
+                    self.shots.push(Shot::new(x, y, -ENEMY_MISSILE_SPEED * 0.3, vy, Owner::Enemy(side)).with(Bolt::Missile));
+                    self.cues.push(Cue::Missile);
+                }
+                Action::Spines => {
+                    let e = &self.enemies[i];
+                    let (cx, cy) = e.aabb().center();
+                    let side = e.side;
+                    let v = self.shot_speed(e) * 0.8;
+                    let turn = self.rng.unit();
+                    for k in 0..SPINES {
+                        let a = (k as f32 + turn) / SPINES as f32 * std::f32::consts::TAU;
+                        self.shots.push(Shot::new(cx + a.cos() * 8.0, cy + a.sin() * 8.0, a.cos() * v, a.sin() * v, Owner::Enemy(side)));
+                    }
+                    self.cues.push(Cue::Puff);
+                }
                 Action::Launch => {
                     let e = &self.enemies[i];
                     let (x, y) = (e.x, e.y + e.kind.size().1 / 2.0 - 3.0);
@@ -729,13 +827,28 @@ impl Game {
                 }
             }
         }
-        // crawlers cling to the rock, up and over the spires
-        let (cw, ch) = Kind::Crawler.size();
-        for e in self.enemies.iter_mut().filter(|e| e.kind == Kind::Crawler) {
-            let (top, bottom) = self.terrain.depth(e.x + cw / 2.0);
+        // crawlers and pylons cling to the rock, up and over the outcrops;
+        // a lander comes down onto it and grips it
+        for e in self.enemies.iter_mut().filter(|e| e.kind.clings() || e.kind == Kind::Lander) {
+            let (cw, ch) = e.kind.size();
+            let (top, bottom) = self.terrain.band(e.x + 1.0, e.x + cw - 1.0);
             let to = if e.ceiling { top } else { self.h - bottom - ch };
-            e.y += (to - e.y) * (CLING * DT).min(1.0);
+            if e.kind == Kind::Lander && !e.landed() {
+                e.y += (to - e.y).clamp(-LANDER_DROP * act_dt, LANDER_DROP * act_dt);
+                if (to - e.y).abs() < 0.5 {
+                    e.land();
+                }
+            } else if e.kind == Kind::Lander {
+                // down: it stays put on its rock
+                e.y = to;
+            } else {
+                e.y += (to - e.y) * (CLING * DT).min(1.0);
+            }
         }
+        self.swing_flails();
+        self.give_signals();
+        self.fly_letters();
+        self.fall_wrecks(world);
         // a jammer on screen scrambles every echo in range
         let jam = if self.enemies.iter().any(|e| e.kind == Kind::Jammer && e.hp > 0 && e.x < self.w) { JAM } else { 0.0 };
         if jam > 0.0 && !self.sector.echoes.is_empty() && self.sector.echoes.iter().all(|e| e.jam == 0.0) {
@@ -759,13 +872,20 @@ impl Game {
             }
         }
         for p in &mut self.pods {
-            p.update(war_dt, self.h, speed.min(2.0));
+            p.update(war_dt, self.h, world);
         }
         self.pods.retain(|p| !p.done);
         // missiles home on the nearest ship (or maw) ahead
         let targets: Vec<(f32, f32)> =
             self.enemies.iter().filter(|e| e.hp > 0 && e.x < self.w).map(|e| e.aabb().center()).chain(self.maws.iter().map(|m| (m.x, m.y))).collect();
-        for s in self.shots.iter_mut().filter(|s| s.bolt == Bolt::Missile) {
+        let (sx, sy) = self.ship.center();
+        for s in self.shots.iter_mut().filter(|s| s.bolt == Bolt::Missile && s.owner != Owner::Player) {
+            // a lander's missile comes after you until it's past you
+            if s.x > sx + 4.0 && self.state == State::Flight {
+                s.home((sx, sy), ENEMY_MISSILE_SPEED, act_dt * ENEMY_MISSILE_TURN);
+            }
+        }
+        for s in self.shots.iter_mut().filter(|s| s.bolt == Bolt::Missile && s.owner == Owner::Player) {
             if let Some(&t) = targets.iter().min_by(|a, b| dist2(**a, (s.x, s.y)).total_cmp(&dist2(**b, (s.x, s.y)))) {
                 s.home(t, MISSILE_SPEED, DT);
             } else {
@@ -773,6 +893,16 @@ impl Game {
             }
         }
         shot::update(&mut self.shots, DT, act_dt, self.w, self.h);
+        // a live force field stops shots, everyone's, where they cross it
+        let fields: Vec<(f32, f32, f32)> = self.fields().into_iter().filter(|f| f.3).map(|f| (f.0, f.1, f.2)).collect();
+        for s in self.shots.iter_mut() {
+            let dt = if s.owner == Owner::Player { DT } else { act_dt };
+            let was = s.x - s.vx * dt;
+            if let Some(&(fx_, _, _)) = fields.iter().find(|&&(fx_, y0, y1)| (was - fx_) * (s.x - fx_) <= 0.0 && s.y > y0 && s.y < y1) {
+                s.spent = true;
+                fx::burst(&mut self.particles, fx_, s.y, 3, 18.0, Tint::Spark, &mut self.rng);
+            }
+        }
         // rock stops shots, everyone's: they break on it in a puff of grit
         for s in self.shots.iter_mut() {
             let (top, bottom) = self.terrain.depth(s.x);
@@ -846,7 +976,7 @@ impl Game {
         let magnet = self.powers.magnet && flying;
         let at = self.ship.center();
         for d in &mut self.drops {
-            d.update(war_dt, self.h, speed.min(2.0));
+            d.update(war_dt, self.h, world);
             if magnet && d.ready() && dist2((d.x, d.y), at) < powerup::MAGNET_REACH.powi(2) {
                 d.pull(at, MAGNET_PULL, DT);
             }
@@ -917,6 +1047,7 @@ impl Game {
             .iter_mut()
             .map(|e| e as &mut dyn Target)
             .chain(self.pods.iter_mut().map(|p| p as &mut dyn Target))
+            .chain(self.enemies.iter_mut().filter(|e| e.signal.is_some()).map(|e| e as &mut dyn Target))
             .filter(|t| t.x() < edge)
             .collect();
         // the armory's shelf comes last: what's out there has first claim
@@ -935,6 +1066,19 @@ impl Game {
             self.stats.misses += 1;
         }
         self.cues.push(if matches!(key, Key::Miss | Key::Stray) { Cue::Miss } else { Cue::Key });
+        // a letter into a ship's signal flies at it from the ship's nose
+        let hit = match key {
+            Key::Hit => self.typing.lock.map(|id| (id, false)),
+            Key::Done(id) => Some((id, true)),
+            _ => None,
+        };
+        if let Some((id, last)) = hit.filter(|h| h.0 >= intercept::FIRST_ID && h.0 < SHELF_ID) {
+            let (x, y) = self.ship.nose();
+            self.letters.push(intercept::Letter { c, x, y, id, last });
+            if last {
+                return;
+            }
+        }
         let Key::Done(id) = key else { return };
         if let Some(e) = self.sector.echo(id) {
             log::info!("decoded echo {id} truth={} {:?}", e.truth, e.text);
@@ -1050,6 +1194,7 @@ impl Game {
     fn taken_letters(&self) -> Vec<char> {
         let echoes = self.sector.echoes.iter().filter(|e| e.live()).filter_map(Target::next_letter);
         let pods = self.pods.iter().filter(|p| p.live()).filter_map(Target::next_letter);
+        let pods = pods.chain(self.enemies.iter().filter(|e| e.live()).filter_map(Target::next_letter));
         // and none the armory could sell now
         let shelf = self.shelf.iter().filter(|s| self.capsules >= self.price(s)).filter_map(Shelf::next_letter);
         echoes.chain(pods).chain(shelf).collect()
@@ -1170,6 +1315,8 @@ impl Game {
         self.pods.clear();
         self.drops.clear();
         self.maws.clear();
+        self.letters.clear();
+        self.wrecks.clear();
         self.warp = 0.0;
         self.flow.settle();
         self.typing = Typing::default();
@@ -1324,7 +1471,7 @@ impl Game {
         } else {
             return;
         };
-        // flown into the side of a spire: pushed back along the tunnel, if
+        // flown into the side of an outcrop: pushed back along the tunnel, if
         // that's the shorter way out (it never throws you to its tip)
         let clear = |x: f32| {
             let (t, d) = self.terrain.depth(x);
@@ -1337,6 +1484,199 @@ impl Game {
         }
         self.ship.clamp(self.w, self.h);
         self.ship_hit(SCRAPE_DAMAGE);
+    }
+
+    /// The fleet keeps to the open tunnel: ship `i` steps aside from its
+    /// own path to pass the rock, looking ahead along it so it eases round
+    /// an outcrop rather than jumping, and is never inside the rock where it
+    /// is. Where the passage is narrower than the ship, it keeps to its
+    /// middle. Jammers and crawlers go their own way.
+    fn keep_off_rock(&mut self, i: usize, dt: f32) {
+        let e = &mut self.enemies[i];
+        if e.kind.in_rock() || self.terrain.style == terrain::Style::Open {
+            e.dodge = 0.0;
+            return;
+        }
+        let (w, h) = e.kind.size();
+        let room = |(top, bottom): (f32, f32)| (top + 1.0, self.h - bottom - h - 1.0);
+        let fit = |y: f32, (lo, hi): (f32, f32)| if hi < lo { (lo + hi) / 2.0 } else { y.clamp(lo, hi) };
+        let own = e.y;
+        let ahead = room(self.terrain.band(e.x - ROCK_LOOK, e.x + w + ROCK_LOOK));
+        e.dodge += (fit(own, ahead) - own - e.dodge) * (ROCK_DODGE * dt).min(1.0);
+        e.y = fit(own + e.dodge, room(self.terrain.band(e.x, e.x + w)));
+        e.dodge = e.y - own;
+    }
+
+    /// Ships coming into view may carry a signal to type back at them: the
+    /// warships and ironclads always, some lighter ships, a few at a time,
+    /// never two starting with the same letter as anything else typeable.
+    fn give_signals(&mut self) {
+        let light = self.enemies.iter().filter(|e| e.live() && !matches!(intercept::carries(e.kind), Some((intercept::Tier::Long, _)))).count();
+        let mut light = light;
+        for i in 0..self.enemies.len() {
+            let e = &self.enemies[i];
+            if e.rolled || e.hp == 0 || e.x + e.kind.size().0 > self.w {
+                continue;
+            }
+            self.enemies[i].rolled = true;
+            let Some((tier, chance)) = intercept::carries(self.enemies[i].kind) else { continue };
+            if tier != intercept::Tier::Long && (light >= intercept::MAX_LIGHT || self.rng.unit() >= chance) {
+                continue;
+            }
+            let taken = self.taken_letters();
+            if let Some(sig) = intercept::Signal::pick(self.next_signal, tier, self.sector.number, &taken, &mut self.rng) {
+                self.next_signal += 1;
+                log::debug!("{:?} carries the signal {:?}", self.enemies[i].kind, sig.text);
+                self.enemies[i].signal = Some(sig);
+                if tier != intercept::Tier::Long {
+                    light += 1;
+                }
+                if self.enemies[i].kind == Kind::Ironclad {
+                    self.cues.push(Cue::Warning);
+                    self.note = Some(("\u{26a0} an ironclad: no shot gets through its armor · type its signal to sink it".to_string(), NOTE_TIME));
+                }
+            }
+        }
+    }
+
+    /// Typed letters fly at their ships; the last one sinks it.
+    fn fly_letters(&mut self) {
+        let mut sink = Vec::new();
+        let mut letters = std::mem::take(&mut self.letters);
+        letters.retain_mut(|l| {
+            let Some(e) = self.enemies.iter_mut().find(|e| e.hp > 0 && e.signal.as_ref().is_some_and(|s| s.id == l.id)) else { return false };
+            if !l.fly(e.aabb().center(), DT) {
+                return true;
+            }
+            e.flash = 0.06;
+            fx::burst(&mut self.particles, l.x, l.y, 5, 30.0, Tint::Signal, &mut self.rng);
+            if l.last {
+                sink.push(l.id);
+            }
+            false
+        });
+        self.letters = letters;
+        for id in sink {
+            if let Some(i) = self.enemies.iter().position(|e| e.hp > 0 && e.signal.as_ref().is_some_and(|s| s.id == id)) {
+                self.sink(i);
+            }
+        }
+    }
+
+    /// Ship `i` sunk by its signal: it burns and falls, and pays half again.
+    fn sink(&mut self, i: usize) {
+        let e = &mut self.enemies[i];
+        e.hp = 0;
+        e.by_player = true;
+        e.flash = 0.0;
+        let points = (e.points() as f32 * intercept::SINK_BONUS) as u32;
+        self.score += points * self.chain.link();
+        self.stats.kills += 1;
+        let (cx, cy) = e.aabb().center();
+        fx::burst(&mut self.particles, cx, cy, 20, 45.0, Tint::Side(e.side), &mut self.rng);
+        let mut ship = e.clone();
+        ship.signal = None;
+        self.wrecks.push(intercept::Wreck::new(ship, &mut self.rng));
+        self.cues.push(Cue::Sunk);
+        log::info!("sunk a {:?} by its signal", e.kind);
+    }
+
+    /// Wrecks fall burning and smoking, wrecking what they fall through, and
+    /// blow up on the rock.
+    fn fall_wrecks(&mut self, world: f32) {
+        let mut wrecks = std::mem::take(&mut self.wrecks);
+        for w in &mut wrecks {
+            let (ww, _) = w.ship.kind.size();
+            let (_, bottom) = self.terrain.band(w.ship.x + 2.0, w.ship.x + ww - 2.0);
+            w.update(DT, self.h - bottom, world);
+            let (cx, cy) = w.center();
+            // smoke rising off it, fire licking along it
+            if self.tick.is_multiple_of(2) {
+                fx::steam(&mut self.particles, cx + self.rng.range(-ww / 3.0, ww / 3.0), cy - 2.0, &mut self.rng);
+            }
+            fx::burst(&mut self.particles, cx + self.rng.range(-ww / 3.0, ww / 3.0), cy, 1, 20.0, Tint::Fire, &mut self.rng);
+            // what it falls through goes down with it
+            let b = w.ship.aabb();
+            for o in self.enemies.iter_mut().filter(|o| o.hp > 0 && !o.kind.big() && o.aabb().overlaps(&b)) {
+                o.hp = 0;
+                o.by_player = true;
+                self.score += o.points() * self.chain.link();
+                self.stats.kills += 1;
+                wreck(&mut self.particles, o, &mut self.rng);
+            }
+            if w.down || w.ship.y > self.h {
+                // on the rock: up it goes
+                let big = w.ship.kind.big();
+                let n = if big { 70 } else { 30 };
+                fx::burst(&mut self.particles, cx, cy, n, if big { 90.0 } else { 60.0 }, Tint::Fire, &mut self.rng);
+                fx::burst(&mut self.particles, cx, cy, n / 2, 50.0, Tint::Side(w.ship.side), &mut self.rng);
+                fx::burst(&mut self.particles, cx, cy, n / 3, 30.0, Tint::Spark, &mut self.rng);
+                self.cues.push(Cue::Crash);
+            }
+        }
+        wrecks.retain(|w| !w.down && w.ship.y <= self.h && w.ship.x + w.ship.kind.size().0 > -4.0);
+        self.wrecks = wrecks;
+    }
+
+    /// The war sends nothing more: for tests that set the scene themselves.
+    #[cfg(test)]
+    pub fn hush(&mut self) {
+        self.spawner.hush();
+    }
+
+    /// The pylon pairs' force fields: (x, top, bottom, live), from the
+    /// ceiling pylon's foot to the floor pylon's, while both stand.
+    pub fn fields(&self) -> Vec<(f32, f32, f32, bool)> {
+        let mut out = Vec::new();
+        for top in self.enemies.iter().filter(|e| e.kind == Kind::Pylon && e.ceiling && e.hp > 0) {
+            let Some(state) = top.field() else { continue };
+            let Some(low) = self.enemies.iter().find(|e| e.kind == Kind::Pylon && !e.ceiling && e.hp > 0 && e.link == top.link) else { continue };
+            let (w, h) = Kind::Pylon.size();
+            out.push((top.x + w / 2.0, top.y + h - 1.0, low.y + 1.0, state));
+        }
+        out
+    }
+
+    /// Where a flail is in its throw between catchers `(from, to)`, by their
+    /// boxes: held under (or over) one, or swinging across, bowed toward you.
+    fn flail_at(from: &Enemy, to: &Enemy, t: f32) -> (f32, f32) {
+        let hold = |e: &Enemy| {
+            let (w, h) = e.kind.size();
+            if e.ceiling { (e.x + w / 2.0, e.y + h + 4.0) } else { (e.x + w / 2.0, e.y - 4.0) }
+        };
+        let (a, b) = (hold(from), hold(to));
+        let k = t * t * (3.0 - 2.0 * t);
+        let bow = (t * std::f32::consts::PI).sin() * enemy::FLAIL_SWING;
+        (a.0 + (b.0 - a.0) * k - bow, a.1 + (b.1 - a.1) * k)
+    }
+
+    /// The arc a flail has just swung through, newest first: for its trail.
+    pub fn flail_path(&self, e: &Enemy) -> Vec<(f32, f32)> {
+        let Some((high, t)) = e.throw() else { return Vec::new() };
+        let catcher = |ceiling: bool| self.enemies.iter().find(|o| o.kind == Kind::Catcher && o.hp > 0 && o.link == e.link && o.ceiling == ceiling);
+        let (Some(top), Some(low)) = (catcher(true), catcher(false)) else { return Vec::new() };
+        let (from, to) = if high { (top, low) } else { (low, top) };
+        (1..=10).map(|k| t - k as f32 * 0.035).take_while(|&u| u > 0.0).map(|u| Game::flail_at(from, to, u)).collect()
+    }
+
+    /// The catchers throw their ball between them; with one of them gone it
+    /// flies off loose.
+    fn swing_flails(&mut self) {
+        let (fw, fh) = Kind::Flail.size();
+        for i in 0..self.enemies.len() {
+            let Some((high, t)) = self.enemies[i].throw() else { continue };
+            let link = self.enemies[i].link;
+            let catcher = |ceiling: bool| self.enemies.iter().find(|e| e.kind == Kind::Catcher && e.hp > 0 && e.link == link && e.ceiling == ceiling);
+            match (catcher(true), catcher(false)) {
+                (Some(top), Some(low)) => {
+                    let (from, to) = if high { (top, low) } else { (low, top) };
+                    let (cx, cy) = Game::flail_at(from, to, t);
+                    let e = &mut self.enemies[i];
+                    (e.x, e.y) = (cx - fw / 2.0, cy - fh / 2.0);
+                }
+                _ => self.enemies[i].let_loose(),
+            }
+        }
     }
 
     /// A salvo fanned out ahead of ship `i`, at these angles: a carrier's
@@ -1362,6 +1702,32 @@ impl Game {
                 if Aabb::new(0.0, b.y - 2.0, b.x_end, b.y + 2.0).overlaps(&ship_box) {
                     hits.push(BEAM_DAMAGE);
                 }
+            }
+        }
+        if flying {
+            // a force field, and a sparker's discharge
+            for (x, y0, y1, live) in self.fields() {
+                if live && Aabb::new(x - 1.5, y0, x + 1.5, y1).overlaps(&ship_box) {
+                    hits.push(FIELD_DAMAGE);
+                }
+            }
+            let (sx, sy) = self.ship.center();
+            for e in self.enemies.iter().filter(|e| e.hp > 0 && e.shock() == Some(true)) {
+                let (cx, cy) = e.aabb().center();
+                if (sx - cx).hypot((sy - cy) * 1.4) < enemy::SPARK_REACH + 4.0 {
+                    hits.push(SHOCK_DAMAGE);
+                }
+            }
+        }
+        // your fire shoots enemy missiles down
+        let missiles: Vec<usize> = (0..self.shots.len()).filter(|&k| self.shots[k].bolt == Bolt::Missile && self.shots[k].owner != Owner::Player).collect();
+        for k in missiles {
+            let (mx, my) = (self.shots[k].x, self.shots[k].y);
+            if let Some(s) = self.shots.iter_mut().find(|s| s.owner == Owner::Player && !s.spent && (s.x - mx).abs() < 4.0 && (s.y - my).abs() < 2.5) {
+                s.spent = true;
+                self.shots[k].spent = true;
+                self.score += MISSILE_POINTS * self.chain.link();
+                fx::burst(&mut self.particles, mx, my, 10, 35.0, Tint::Spark, &mut self.rng);
             }
         }
         for s in self.shots.iter_mut().filter(|s| !s.spent) {
@@ -1411,6 +1777,16 @@ impl Game {
                     }
                 } else {
                     fx::burst(&mut self.particles, s.x, s.y, 2, 20.0, Tint::Spark, &mut self.rng);
+                }
+                continue;
+            }
+            if let Some(e) = self.enemies.iter_mut().find(|e| e.hp > 0 && hurts(e) && e.kind.armored() && e.aabb().contains(s.x, s.y)) {
+                // armor: the shot glances off in sparks
+                s.spent = true;
+                e.shield_flash = 0.05;
+                fx::burst(&mut self.particles, s.x, s.y, 4, 35.0, Tint::Spark, &mut self.rng);
+                if owner == Owner::Player && self.tick.is_multiple_of(6) {
+                    self.cues.push(Cue::Glance);
                 }
                 continue;
             }
@@ -1466,6 +1842,11 @@ impl Game {
             // hurt, and shove the ship out to the nearer open side
             let mut shove = 0.0f32;
             for e in self.enemies.iter_mut().filter(|e| e.hp > 0 && e.aabb().overlaps(&ship_box)) {
+                // the spiked ball: it hurts, and swings on
+                if e.kind == Kind::Flail {
+                    hits.push(ship::RAM_DAMAGE);
+                    continue;
+                }
                 if e.kind.big() {
                     hits.push(ship::RAM_DAMAGE);
                     let b = e.aabb();
@@ -1958,12 +2339,12 @@ mod tests {
                 while g.state == State::Flight && t < 60 * 60 * 5 {
                     // weave, turning back before the walls, as a player would
                     let b = g.ship.aabb();
-                    // the walls where it is, and any spire coming up
+                    // the walls where it is, and any outcrop coming up
                     let (top, bottom) = (0..10).map(|k| g.terrain.depth(b.x0 + k as f32 * 4.0)).fold((0.0f32, 0.0f32), |a, d| (a.0.max(d.0), a.1.max(d.1)));
                     if (t % 70 == 0) || b.y0 < top + 3.0 || b.y1 > g.h - bottom - 3.0 {
                         dy = if b.y0 < top + 3.0 { 1.0 } else if b.y1 > g.h - bottom - 3.0 { -1.0 } else { -dy };
                     }
-                    g.update(&Controls { dx: 0.0, dy, fire: true });
+                    g.update(&Controls { dx: 0.0, dy, fire: g.ship.heat < 0.85 });
                     // the sector never ends: keep the war coming
                     if g.sector.phase == Phase::Portals {
                         g.sector = Sector::new(level, 0.0, &mut Rng::new(t as u64));
@@ -2007,7 +2388,7 @@ mod tests {
                             // a letter every quarter second
                             g.focus = g.focus.max(if t % 15 == 0 { FOCUS_HOLD } else { 0.0 });
                         }
-                        g.update(&Controls { dx: 0.0, dy: if typing { 0.0 } else { dy }, fire: true });
+                        g.update(&Controls { dx: 0.0, dy: if typing { 0.0 } else { dy }, fire: g.ship.heat < 0.85 });
                         if g.sector.phase == Phase::Portals {
                             g.sector = Sector::new(number, 0.0, &mut Rng::new(t as u64));
                         }
@@ -2260,7 +2641,7 @@ mod tests {
     }
 
     #[test]
-    fn crawlers_hold_to_the_rock_and_climb_the_spires() {
+    fn crawlers_hold_to_the_rock_and_climb_the_outcrops() {
         let mut g = game();
         g.terrain = terrain::Terrain::new(4, &mut Rng::new(4));
         g.terrain.h = g.h;
@@ -2319,14 +2700,465 @@ mod tests {
     }
 
     #[test]
-    fn spires_stop_shots_from_both_sides() {
+    fn the_fleet_keeps_to_the_open_tunnel_but_jammers_go_under_the_rock() {
+        let mut checked = 0;
+        let mut jammer_rows: Vec<f32> = Vec::new();
+        for seed in 0..6 {
+            let mut g = Game::new(seed);
+            g.resize(96, 22);
+            g.start_at(5);
+            for _ in 0..60 * 90 {
+                g.ship.grace = 1.0;
+                g.ship.shield = 1.0;
+                g.update(&Controls::default());
+                if g.state != State::Flight {
+                    break;
+                }
+                for e in g.enemies.iter().filter(|e| e.hp > 0 && e.x > 0.0 && e.x + e.kind.size().0 < g.w) {
+                    let (w, h) = e.kind.size();
+                    if e.kind == Kind::Jammer {
+                        jammer_rows.push(e.y / g.h);
+                        continue;
+                    }
+                    if e.kind.in_rock() {
+                        continue;
+                    }
+                    let (top, bottom) = g.terrain.band(e.x, e.x + w);
+                    // where the passage is narrower than the ship it keeps to the middle
+                    if g.h - top - bottom < h + 2.0 {
+                        continue;
+                    }
+                    assert!(e.y >= top - 0.01 && e.y + h <= g.h - bottom + 0.01, "{:?} in the rock: y {}..{} with rock to {top} and from {}", e.kind, e.y, e.y + h, g.h - bottom);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
+        // jammers lurk at the edges and swing well out
+        assert!(!jammer_rows.is_empty());
+        assert!(jammer_rows.iter().any(|&r| !(0.02..=0.85).contains(&r)), "at the edge");
+        assert!(jammer_rows.iter().any(|&r| (0.3..0.6).contains(&r)), "and out in the tunnel");
+    }
+
+    #[test]
+    fn mines_pods_and_drops_hang_in_the_tunnel_and_pass_with_it() {
+        let mut g = game();
+        g.enemies.push(Enemy::of(Kind::Mine, Side::Jade, 120.0, 20.0, 0.0, &mut Rng::new(1)));
+        g.pods.push(Pod::new(5, PowerUp::Spread, "fork", 130.0, 10.0));
+        g.drops.push(Drop::at(Loot::Power(PowerUp::Rapid), 140.0, 30.0));
+        let at = |g: &Game| (g.enemies[0].x, g.pods[0].x, g.drops[0].x);
+        let before = at(&g);
+        let scroll = g.terrain.scroll;
+        for _ in 0..60 {
+            g.ship.grace = 1.0;
+            g.update(&Controls::default());
+        }
+        let moved = g.terrain.scroll - scroll;
+        assert!(moved > 10.0);
+        let after = at(&g);
+        for (a, b) in [(before.0, after.0), (before.1, after.1), (before.2, after.2)] {
+            assert!((a - b - moved).abs() < 0.01, "moved {} with the tunnel's {moved}", a - b);
+        }
+        // a locked pod hangs there too: the word has to be typed in time
+        g.type_letter('f');
+        let (x, scroll) = (g.pods[0].x, g.terrain.scroll);
+        g.update(&Controls::default());
+        assert!((x - g.pods[0].x - (g.terrain.scroll - scroll)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_minelayer_sows_a_field_that_stays_where_it_was_laid() {
+        let mut g = game();
+        g.start_at(3);
+        g.flow.settle();
+        g.enemies.clear();
+        g.enemies.push(Enemy::of(Kind::Minelayer, Side::Amber, g.w + 2.0, g.h / 2.0, g.w * 0.8, &mut Rng::new(3)));
+        let mut rows = Vec::new();
+        for _ in 0..60 * 10 {
+            g.ship.grace = 1.0;
+            g.ship.shield = 1.0;
+            g.update(&Controls::default());
+            g.enemies.retain(|e| matches!(e.kind, Kind::Minelayer | Kind::Mine));
+            rows.extend(g.enemies.iter().filter(|e| e.kind == Kind::Minelayer).map(|e| e.y));
+        }
+        let mines = g.enemies.iter().filter(|e| e.kind == Kind::Mine).count();
+        assert!(mines >= 5, "{mines} mines");
+        assert!(g.cues.contains(&Cue::Lay) || mines > 0);
+        let (lo, hi) = rows.iter().fold((f32::MAX, f32::MIN), |a, &y| (a.0.min(y), a.1.max(y)));
+        assert!(hi - lo > g.h * 0.4, "it sweeps the tunnel: {lo}..{hi}");
+        // its mines spread back along the tunnel behind it
+        let xs: Vec<f32> = g.enemies.iter().filter(|e| e.kind == Kind::Mine).map(|e| e.x).collect();
+        let spread = xs.iter().fold(f32::MIN, |a, &x| a.max(x)) - xs.iter().fold(f32::MAX, |a, &x| a.min(x));
+        assert!(spread > 60.0, "{spread}");
+    }
+
+    /// A sector-3 game with nothing in it but `kinds` (the war's own arrivals
+    /// cleared each tick), the ship kept safe and far back unless moved.
+    fn only(g: &mut Game, keep: &[Kind]) {
+        g.ship.grace = 1.0;
+        g.ship.shield = 1.0;
+        g.update(&Controls::default());
+        g.enemies.retain(|e| keep.contains(&e.kind));
+    }
+
+    fn sector(n: u32) -> Game {
+        let mut g = game();
+        g.start_at(n);
+        g.flow.settle();
+        g.enemies.clear();
+        g.spawner.hush();
+        g
+    }
+
+    #[test]
+    fn a_lander_comes_down_on_the_rock_stays_with_it_and_sends_missiles() {
+        let mut g = sector(3);
+        for ceiling in [true, false] {
+            let mut e = Enemy::of(Kind::Lander, Side::Amber, g.w + 2.0, g.h / 2.0, g.w * 0.8, &mut Rng::new(2));
+            e.ceiling = ceiling;
+            g.enemies.push(e);
+        }
+        let mut missiles = 0;
+        for _ in 0..60 * 4 {
+            only(&mut g, &[Kind::Lander]);
+            missiles = missiles.max(g.shots.iter().filter(|s| s.bolt == Bolt::Missile && s.owner != Owner::Player).count());
+        }
+        assert_eq!(g.enemies.iter().filter(|e| e.landed()).count(), 2, "both down");
+        for e in &g.enemies {
+            let (top, bottom) = g.terrain.band(e.x + 1.0, e.x + 11.0);
+            let off = if e.ceiling { e.y - top } else { g.h - bottom - 8.0 - e.y };
+            assert!(off.abs() < 1.0, "on its rock: {off}");
+        }
+        assert!(missiles > 0, "missiles away");
+        // down, it passes with the tunnel
+        let x = g.enemies[0].x;
+        only(&mut g, &[Kind::Lander]);
+        assert!(x - g.enemies[0].x > 0.2, "anchored to the rock");
+    }
+
+    #[test]
+    fn a_lander_missile_comes_after_the_ship_and_can_be_shot_down() {
+        let mut g = sector(2);
+        let (sx, sy) = g.ship.center();
+        g.shots.push(Shot::new(sx + 80.0, sy - 30.0, -10.0, 0.0, Owner::Enemy(Side::Jade)).with(Bolt::Missile));
+        for _ in 0..30 {
+            only(&mut g, &[]);
+        }
+        let m = g.shots.iter().find(|s| s.bolt == Bolt::Missile).expect("still flying");
+        assert!(m.vy > 5.0, "turning down toward the ship: {}", m.vy);
+        let (mx, my) = (m.x, m.y);
+        g.shots.push(Shot::new(mx - 1.0, my, 0.0, 0.0, Owner::Player));
+        let score = g.score;
+        only(&mut g, &[]);
+        assert!(!g.shots.iter().any(|s| s.bolt == Bolt::Missile && !s.spent), "shot down");
+        assert!(g.score > score);
+    }
+
+    #[test]
+    fn a_pylon_pair_raises_a_field_that_stops_the_ship_and_shots_until_one_falls() {
+        let mut g = sector(2);
+        let hold = g.w * 0.6;
+        for ceiling in [true, false] {
+            let mut e = Enemy::of(Kind::Pylon, Side::Jade, g.w + 2.0, 0.0, hold, &mut Rng::new(2));
+            (e.ceiling, e.link) = (ceiling, 7);
+            g.enemies.push(e);
+        }
+        let mut live = None;
+        for _ in 0..60 * 12 {
+            only(&mut g, &[Kind::Pylon]);
+            if let Some(f) = g.fields().into_iter().find(|f| f.3) {
+                live = Some(f);
+                break;
+            }
+        }
+        let (x, y0, y1, _) = live.expect("the field comes up");
+        assert!(y1 - y0 > g.h * 0.5, "across the tunnel: {y0}..{y1}");
+        // a shot into it breaks on it
+        let y = (y0 + y1) / 2.0;
+        g.shots.push(Shot::new(x - 3.0, y, SHOT_SPEED, 0.0, Owner::Player));
+        only(&mut g, &[Kind::Pylon]);
+        assert!(!g.shots.iter().any(|s| s.owner == Owner::Player && s.x > x), "stopped at the field");
+        // the ship flown into it is hurt
+        g.ship.x = x - ship::SHIP_W / 2.0;
+        g.ship.y = y - ship::SHIP_H / 2.0;
+        (g.ship.grace, g.ship.shield) = (0.0, 1.0);
+        g.update(&Controls::default());
+        assert!(g.ship.shield < 1.0, "the field hurts");
+        // one pylon down: no field
+        g.enemies[0].hp = 0;
+        g.ship.x = 4.0;
+        only(&mut g, &[Kind::Pylon]);
+        assert!(g.fields().is_empty());
+    }
+
+    #[test]
+    fn a_puffer_swells_as_the_ship_comes_near_and_throws_out_spines() {
+        let mut g = sector(2);
+        let (sx, sy) = g.ship.center();
+        g.enemies.push(Enemy::of(Kind::Puffer, Side::Amber, sx + 30.0, sy - 5.0, 0.0, &mut Rng::new(2)));
+        let mut puff: f32 = 0.0;
+        let mut spines = 0;
+        for _ in 0..60 * 3 {
+            only(&mut g, &[Kind::Puffer]);
+            if let Some(e) = g.enemies.first() {
+                puff = puff.max(e.puff);
+                // set off: the ship backs away (a ram would sink it)
+                if e.puff > 0.0 {
+                    g.ship.x = 2.0;
+                }
+            }
+            spines = spines.max(g.shots.iter().filter(|s| s.owner != Owner::Player).count());
+        }
+        assert!(puff >= 1.0, "puffed up: {puff}");
+        assert!(spines >= SPINES - 2, "spines all round: {spines}");
+        // far from the ship, one stays small
+        let mut g = sector(2);
+        g.enemies.push(Enemy::of(Kind::Puffer, Side::Amber, g.w - 20.0, 4.0, 0.0, &mut Rng::new(2)));
+        g.ship.y = g.h - ship::SHIP_H;
+        for _ in 0..60 {
+            only(&mut g, &[Kind::Puffer]);
+        }
+        assert_eq!(g.enemies[0].puff, 0.0);
+    }
+
+    #[test]
+    fn catchers_throw_their_ball_across_and_it_flies_loose_when_one_falls() {
+        let mut g = sector(3);
+        let keep = [Kind::Catcher, Kind::Flail];
+        let mut rng = Rng::new(2);
+        for ceiling in [true, false] {
+            let y = if ceiling { g.h * 0.1 } else { g.h * 0.9 - 10.0 };
+            let mut e = Enemy::of(Kind::Catcher, Side::Amber, g.w * 0.8, y, g.w * 0.8, &mut rng);
+            (e.ceiling, e.link) = (ceiling, 9);
+            g.enemies.push(e);
+        }
+        let mut ball = Enemy::of(Kind::Flail, Side::Amber, g.w * 0.8, g.h * 0.2, 0.0, &mut rng);
+        ball.link = 9;
+        g.enemies.push(ball);
+        let (mut lo, mut hi, mut left) = (f32::MAX, f32::MIN, f32::MAX);
+        for _ in 0..60 * 4 {
+            only(&mut g, &keep);
+            let b = g.enemies.iter().find(|e| e.kind == Kind::Flail).unwrap();
+            (lo, hi, left) = (lo.min(b.y), hi.max(b.y), left.min(b.x));
+        }
+        let gap = g.enemies.iter().filter(|e| e.kind == Kind::Catcher).map(|e| e.y).fold(f32::MIN, f32::max) - g.enemies.iter().filter(|e| e.kind == Kind::Catcher).map(|e| e.y).fold(f32::MAX, f32::min);
+        // from under the high claws to over the low ones
+        assert!(hi - lo > gap - 22.0, "from one to the other: {lo}..{hi} ({gap})");
+        assert!(g.w * 0.8 - left > enemy::FLAIL_SWING * 0.7, "bowed out toward the ship: {left}");
+        // one catcher down: the ball flies off loose
+        g.enemies.iter_mut().find(|e| e.kind == Kind::Catcher).unwrap().hp = 0;
+        only(&mut g, &keep);
+        let x = g.enemies.iter().find(|e| e.kind == Kind::Flail).unwrap().x;
+        for _ in 0..30 {
+            only(&mut g, &keep);
+        }
+        let gone = g.enemies.iter().find(|e| e.kind == Kind::Flail).map_or(f32::MIN, |e| e.x);
+        assert!(x - gone > 30.0, "loose: {x} to {gone}");
+    }
+
+    #[test]
+    fn a_sparker_hurts_only_while_it_discharges() {
+        let mut g = sector(2);
+        let (sx, sy) = g.ship.center();
+        g.enemies.push(Enemy::of(Kind::Sparker, Side::Jade, sx + 8.0, sy - 5.0, 0.0, &mut Rng::new(2)));
+        let mut hurt_quiet = false;
+        let mut hurt_live = false;
+        for _ in 0..60 * 4 {
+            let shield = 1.0;
+            (g.ship.grace, g.ship.shield) = (0.0, shield);
+            let state = g.enemies.first().and_then(|e| e.shock());
+            // hold the sparker near the ship
+            let (sx, sy) = g.ship.center();
+            if let Some(e) = g.enemies.first_mut() {
+                (e.x, e.y) = (sx + 6.0, sy - 5.0);
+            }
+            g.update(&Controls::default());
+            g.enemies.retain(|e| e.kind == Kind::Sparker);
+            g.shots.clear();
+            let hurt = g.ship.shield < shield;
+            match state {
+                Some(true) => hurt_live |= hurt,
+                Some(false) | None => hurt_quiet |= hurt && g.enemies.first().and_then(|e| e.shock()) != Some(true),
+            }
+        }
+        assert!(hurt_live, "its discharge hurts");
+        assert!(!hurt_quiet, "quiet, it doesn't");
+    }
+
+    #[test]
+    fn darters_stop_and_go_and_jellies_glide_between_strokes() {
+        for kind in [Kind::Darter, Kind::Jelly] {
+            let mut g = sector(1);
+            g.enemies.push(Enemy::of(kind, Side::Jade, g.w - 30.0, g.h / 2.0, 0.0, &mut Rng::new(2)));
+            let mut speeds = Vec::new();
+            let mut last = (g.enemies[0].x, g.enemies[0].y);
+            for _ in 0..60 * 3 {
+                only(&mut g, &[kind]);
+                let Some(e) = g.enemies.first() else { break };
+                speeds.push((e.x - last.0).hypot(e.y - last.1) / DT);
+                last = (e.x, e.y);
+            }
+            let fast = speeds.iter().cloned().fold(0.0, f32::max);
+            let slow = speeds.iter().cloned().fold(f32::MAX, f32::min);
+            assert!(fast > 50.0 && slow < 12.0, "{kind:?}: {slow}..{fast}");
+            // abrupt: from near still to fast within a few ticks
+            let jump = speeds.windows(4).any(|w| w[0] < 15.0 && w[3] > 45.0);
+            assert!(jump, "{kind:?} changes speed suddenly");
+        }
+    }
+
+    #[test]
+    fn an_overheated_gun_stops_firing_missiles_too_but_the_drones_fly_on() {
+        let mut g = sector(1);
+        g.powers.missiles = true;
+        let fire = Controls { fire: true, ..Controls::default() };
+        for _ in 0..60 * 8 {
+            g.ship.grace = 1.0;
+            g.update(&fire);
+            if g.ship.overheated {
+                break;
+            }
+        }
+        assert!(g.ship.overheated && g.cues.contains(&Cue::Overheat));
+        g.shots.clear();
+        for _ in 0..60 {
+            g.ship.grace = 1.0;
+            g.update(&fire);
+        }
+        assert!(g.shots.iter().all(|s| s.owner != Owner::Player), "nothing from the gun or the racks while it vents");
+        // cooled right down, it fires again
+        for _ in 0..60 * 4 {
+            g.update(&Controls::default());
+        }
+        assert!(!g.ship.overheated);
+        g.update(&fire);
+        assert!(g.shots.iter().any(|s| s.owner == Owner::Player));
+    }
+
+    #[test]
+    fn a_cadet_gun_runs_cooler_than_an_aces() {
+        let time_to_overheat = |level: Level| {
+            let mut g = sector(1);
+            g.set_level(level);
+            let fire = Controls { fire: true, ..Controls::default() };
+            (0..60 * 20).position(|_| {
+                g.ship.grace = 1.0;
+                g.update(&fire);
+                g.ship.overheated
+            })
+        };
+        let (cadet, ace) = (time_to_overheat(Level::Cadet).unwrap(), time_to_overheat(Level::Ace).unwrap());
+        assert!(cadet as f32 > ace as f32 * 1.5, "cadet {cadet} ticks, ace {ace}");
+    }
+
+    fn signal(text: &'static str) -> intercept::Signal {
+        intercept::Signal { id: intercept::FIRST_ID + 77, text, progress: 0, locked: false, flash: 0.0 }
+    }
+
+    #[test]
+    fn typing_a_ships_signal_sends_letters_at_it_and_sinks_it_into_the_rock() {
+        let mut g = sector(2);
+        let mut e = Enemy::gunship(Side::Jade, g.w * 0.6, g.h * 0.3, g.w * 0.6, &mut Rng::new(1));
+        (e.signal, e.rolled) = (Some(signal("fire")), true);
+        let points = e.points();
+        g.enemies.push(e);
+        let score = g.score;
+        for c in "fir".chars() {
+            g.type_letter(c);
+        }
+        assert_eq!(g.letters.len(), 3, "a letter each, flying");
+        assert_eq!(g.typing.lock, Some(intercept::FIRST_ID + 77));
+        g.type_letter('e');
+        // the letters fly; the last one sinks it
+        let mut sunk = false;
+        let mut crashed = false;
+        for _ in 0..60 * 6 {
+            only(&mut g, &[Kind::Gunship]);
+            sunk |= g.cues.contains(&Cue::Sunk);
+            crashed |= g.cues.contains(&Cue::Crash);
+            g.cues.clear();
+        }
+        assert!(sunk && crashed, "sunk {sunk}, crashed {crashed}");
+        assert!(g.enemies.is_empty() && g.wrecks.is_empty() && g.letters.is_empty());
+        assert!(g.score - score >= (points as f32 * intercept::SINK_BONUS) as u32, "half again for sinking it");
+        assert_eq!(g.ship.heat, 0.0, "typing never heats the gun");
+    }
+
+    #[test]
+    fn an_ironclad_shrugs_off_the_gun_but_its_signal_sinks_it() {
+        let mut g = sector(1);
+        g.enemies.push(Enemy::of(Kind::Ironclad, Side::Amber, g.w - 40.0, g.h * 0.4, g.w * 0.6, &mut Rng::new(1)));
+        let fire = Controls { fire: true, ..Controls::default() };
+        let mut warned = false;
+        for _ in 0..60 * 3 {
+            g.ship.grace = 1.0;
+            g.ship.y = g.enemies[0].y + 2.0;
+            g.update(&fire);
+            warned |= g.cues.contains(&Cue::Warning);
+            g.cues.clear();
+        }
+        let e = &g.enemies[0];
+        assert_eq!(e.hp, e.max_hp, "the gun only glances off");
+        assert!(warned && g.note.is_some());
+        let text = e.signal.as_ref().expect("an ironclad always carries a signal").text;
+        assert!(text.len() >= 8, "a long one: {text}");
+        for c in text.chars() {
+            g.type_letter(c);
+        }
+        for _ in 0..60 {
+            only(&mut g, &[Kind::Ironclad]);
+        }
+        assert!(g.enemies.is_empty(), "sunk");
+    }
+
+    #[test]
+    fn a_wreck_takes_down_what_it_falls_through() {
+        let mut g = sector(2);
+        let mut high = Enemy::gunship(Side::Jade, g.w * 0.6, 4.0, g.w * 0.6, &mut Rng::new(1));
+        (high.signal, high.rolled) = (Some(signal("fire")), true);
+        g.enemies.push(high);
+        // where it comes down: it drifts back with the tunnel as it falls
+        g.enemies.push(Enemy::of(Kind::Lancer, Side::Amber, g.w * 0.6 - 24.0, g.h * 0.5, g.w * 0.6 - 24.0, &mut Rng::new(2)));
+        for c in "fire".chars() {
+            g.type_letter(c);
+        }
+        let mut lancer_down = false;
+        for _ in 0..60 * 4 {
+            only(&mut g, &[Kind::Gunship, Kind::Lancer]);
+            lancer_down |= !g.enemies.iter().any(|e| e.kind == Kind::Lancer);
+        }
+        assert!(lancer_down, "crushed by the wreck");
+    }
+
+    #[test]
+    fn signals_go_to_ships_in_view_never_clashing_with_what_else_can_be_typed() {
+        let mut g = sector(4);
+        for k in 0..6 {
+            let mut e = Enemy::gunship(Side::Jade, g.w - 30.0 - k as f32 * 12.0, 4.0 + k as f32 * 8.0, g.w * 0.6, &mut Rng::new(k));
+            e.rolled = false;
+            g.enemies.push(e);
+        }
+        g.enemies.push(Enemy::of(Kind::Cruiser, Side::Amber, g.w - 40.0, g.h * 0.5, g.w * 0.7, &mut Rng::new(9)));
+        only(&mut g, &[Kind::Gunship, Kind::Cruiser]);
+        let firsts: Vec<char> = g.enemies.iter().filter_map(|e| e.signal.as_ref()).filter_map(|s| s.text.chars().next()).collect();
+        let light = g.enemies.iter().filter(|e| e.kind == Kind::Gunship && e.signal.is_some()).count();
+        assert!(light <= intercept::MAX_LIGHT);
+        assert!(g.enemies.iter().any(|e| e.kind == Kind::Cruiser && e.signal.is_some()), "warships always");
+        let mut sorted = firsts.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), firsts.len(), "{firsts:?}");
+    }
+
+    #[test]
+    fn outcrops_stop_shots_from_both_sides() {
         let mut g = game();
         g.terrain = terrain::Terrain::new(4, &mut Rng::new(4));
         g.terrain.h = g.h;
-        // find a spire that reaches well in, on screen
+        // find an outcrop that reaches well in, on screen
         let (x, top) = (0..4000).find_map(|s| {
             g.terrain.scroll = s as f32;
-            (20..(g.w / 2.0) as i32 - 20).map(|x| (x as f32 * 2.0 + 1.0, g.terrain.depth(x as f32 * 2.0 + 1.0).0)).find(|d| d.1 > g.terrain.wall() + 10.0)
+            (20..(g.w / 2.0) as i32 - 20).map(|x| (x as f32 * 2.0 + 1.0, g.terrain.depth(x as f32 * 2.0 + 1.0).0)).find(|d| d.1 > g.terrain.wall() + 5.0)
         }).unwrap();
         g.shots.push(Shot::new(x + 0.5, top - 3.0, 0.0, 0.0, Owner::Player));
         g.shots.push(Shot::new(x + 0.5, top - 3.0, 0.0, 0.0, Owner::Enemy(Side::Jade)));

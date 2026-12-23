@@ -183,6 +183,42 @@ pub fn crawler_art(ceiling: bool, step: bool) -> &'static [&'static str] {
     &set[usize::from(step)]
 }
 pub const LANCER: [&str; 4] = ["...aaa.", "kkAAAae", "..AAAae", "...aaa."];
+/// A minelayer: a squat hull with its rack of mines underneath. 7×4 pixels.
+pub const MINELAYER: [&str; 4] = ["..aaa..", ".aAAAae", "kAAAAAe", ".a.a.a."];
+/// A lander: flying in with its legs tucked, and down on the rock with
+/// them splayed (drawn upside down on the ceiling). 6×4 pixels.
+pub const LANDER: [&str; 4] = ["..aAa.", ".aAAAe", "kAgAAe", ".k..k."];
+pub const LANDER_DOWN: [&str; 4] = [".aAAa.", "aAgAAa", ".kaak.", "k....k"];
+/// A pylon, its emitter up (drawn upside down on the ceiling). 5×5 pixels.
+pub const PYLON: [&str; 5] = ["..g..", ".aAa.", ".aga.", ".aAa.", "kaAak"];
+/// A puffer, small (6×5) and puffed up (10×9).
+pub const PUFFER: [&str; 5] = ["..aa..", ".aAAa.", "wkAAae", ".aAAa.", "..aa.."];
+pub const PUFFER_BIG: [&str; 9] = ["...aaaa...", "..aAAAAa..", ".aAAgAAAa.", "aAAAAAAAAa", "wkAAAAAAAe", "aAAAAgAAAa", ".aAAAAAAa.", "..aAAAAa..", "...aaaa..."];
+/// A catcher, its claws down (drawn upside down on the floor). 6×5 pixels.
+pub const CATCHER: [&str; 5] = [".aAAa.", "aAgAAa", "kAAAAe", ".a..a.", "a....a"];
+/// The spiked ball, in two turns of its spin. 4×4 pixels.
+pub const FLAIL: [[&str; 4]; 2] = [["a..a", ".AA.", ".gA.", "a..a"], ["..a.", "aAA.", ".gAa", ".a.."]];
+/// A sparker: a crackling star. 5×5 pixels.
+pub const SPARKER: [&str; 5] = ["a.A.a", ".aga.", "AgwgA", ".aga.", "a.A.a"];
+/// A darter: a dart with swept fins. 6×3 pixels.
+pub const DARTER: [&str; 3] = ["a...aa", "kAgAAe", "a...aa"];
+/// A jelly's bell, open and closed in its stroke: the dome first, its rim
+/// flaring behind. 8×5 pixels.
+pub const JELLY: [[&str; 5]; 2] = [
+    ["...aaA..", ".aAAAAa.", "aAggAAAA", ".aAAAAa.", "...aaA.."],
+    ["...aa...", "..aAAaA.", ".aAggAA.", "..aAAaA.", "...aa..."],
+];
+/// An ironclad: a riveted, plated hull with a turret above and below
+/// either side of its glowing heart. 14×7 pixels.
+pub const IRONCLAD: [&str; 7] = [
+    "..kaaAAAAaak..",
+    ".aAAkAAAAkAAa.",
+    "kAAAAAAAAAAAAe",
+    "kAkAkAgAkAkAAe",
+    "kAAAAAAAAAAAAe",
+    ".aAAkAAAAkAAa.",
+    "..kaaAAAAaak..",
+];
 pub const JAMMER: [&str; 5] = [".A..A.", "..AA..", ".aaaa.", "aakkaa", ".aaaa."];
 pub const CARRIER: [&str; 8] = [
     "....aaaaaaaa....",
@@ -249,11 +285,21 @@ pub fn enemy_art(kind: Kind) -> &'static [&'static str] {
         Kind::Mine => &MINE,
         Kind::Lancer => &LANCER,
         Kind::Jammer => &JAMMER,
+        Kind::Minelayer => &MINELAYER,
         Kind::Carrier => &CARRIER,
         Kind::Cruiser => &CRUISER,
         Kind::Dreadnought => &DREADNOUGHT,
         Kind::Flagship => &FLAGSHIP,
         Kind::Crawler => &CRAWLER[0],
+        Kind::Lander => &LANDER,
+        Kind::Pylon => &PYLON,
+        Kind::Puffer => &PUFFER,
+        Kind::Catcher => &CATCHER,
+        Kind::Flail => &FLAIL[0],
+        Kind::Sparker => &SPARKER,
+        Kind::Darter => &DARTER,
+        Kind::Jelly => &JELLY[0],
+        Kind::Ironclad => &IRONCLAD,
     }
 }
 
@@ -348,14 +394,47 @@ pub fn draw_enemy(canvas: &mut Canvas, art: &[&str], side: Side, rank: Rank, fla
             engine = (255, 60, 60);
         }
     }
+    // a glow that breathes, and a bright eye
+    let glow = palette::lerp(high, (255, 255, 255), 0.45 + 0.4 * (tick as f32 * 0.18).sin());
     draw_with(canvas, art, x, y, |c| match c {
         _ if flash && c != '.' => Some((255, 255, 255)),
         'a' => Some(hull),
         'A' => Some(high),
         'e' => Some(engine),
         'k' => Some((60, 50, 74)),
+        'g' => Some(glow),
+        'w' => Some((250, 250, 255)),
         _ => None,
     });
+}
+
+/// A sunk ship going down: charred, with fire flickering through it, its
+/// rows skewed as it noses over (`skew` pixels a row from the middle).
+pub fn draw_charred(canvas: &mut Canvas, art: &[&str], (x, y): (i32, i32), skew: f32, tick: u64) {
+    let mid = art.len() as f32 / 2.0;
+    for (row, line) in art.iter().enumerate() {
+        let dx = ((row as f32 - mid) * skew).round() as i32;
+        for (col, ch) in line.chars().enumerate() {
+            if ch == '.' {
+                continue;
+            }
+            let hot = ((tick / 3) as usize + col * 7 + row * 13) % 5;
+            let c = match (ch, hot) {
+                ('A' | 'g' | 'w', 0) => (255, 210, 90),
+                ('A' | 'g' | 'w', 1 | 2) => (230, 100, 30),
+                ('e', _) => (200, 60, 20),
+                (_, 0) => (150, 60, 30),
+                _ => (60, 45, 45),
+            };
+            canvas.pixel(x + col as i32 + dx, y + row as i32, palette::rgb(c));
+        }
+    }
+}
+
+/// Draws an enemy upside down: on the ceiling, or a catcher on the floor.
+pub fn draw_enemy_flipped(canvas: &mut Canvas, art: &[&str], side: Side, rank: Rank, flash: bool, at: (i32, i32), tick: u64) {
+    let rows: Vec<&str> = art.iter().rev().copied().collect();
+    draw_enemy(canvas, &rows, side, rank, flash, at, tick);
 }
 
 fn draw_with(canvas: &mut Canvas, art: &[&str], x: i32, y: i32, color: impl Fn(char) -> Option<Rgb>) {

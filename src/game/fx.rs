@@ -9,6 +9,12 @@ pub enum Tint {
     Side(Side),
     Player,
     Spark,
+    /// a hot gun venting
+    Steam,
+    /// a burning wreck, and its blast
+    Fire,
+    /// a typed letter landing on its ship
+    Signal,
 }
 
 #[derive(Clone, Debug)]
@@ -29,6 +35,14 @@ pub fn burst(out: &mut Vec<Particle>, x: f32, y: f32, n: usize, speed: f32, tint
         let v = rng.range(0.25, 1.0) * speed;
         let life = rng.range(0.25, 0.7);
         out.push(Particle { x, y, vx: a.cos() * v, vy: a.sin() * v, life, max: life, tint });
+    }
+}
+
+/// Steam off a hot gun: wisps rising and drifting back as it flies.
+pub fn steam(out: &mut Vec<Particle>, x: f32, y: f32, rng: &mut Rng) {
+    for _ in 0..2 {
+        let life = rng.range(0.5, 1.0);
+        out.push(Particle { x: x + rng.range(-3.0, 2.0), y, vx: rng.range(-30.0, -10.0), vy: rng.range(-28.0, -12.0), life, max: life, tint: Tint::Steam });
     }
 }
 

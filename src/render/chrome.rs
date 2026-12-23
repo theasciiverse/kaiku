@@ -182,6 +182,10 @@ pub struct Hud<'a> {
     pub multiplier: u32,
     /// the dash's cooldown, 0 (ready) to 1 (just used)
     pub dash: f32,
+    /// the gun's heat, 0 to 1, and whether it overheated and is venting
+    pub heat: f32,
+    pub overheated: bool,
+    pub tick: u64,
     /// on the right: e.g. the input mode when it isn't exact
     pub note: Option<&'a str>,
 }
@@ -189,7 +193,7 @@ pub struct Hud<'a> {
 /// HUD line: shield bar, lives, smart bombs, score and chain multiplier, and
 /// the note on the right.
 pub fn hud(buf: &mut Buffer, area: Rect, h: &Hud) {
-    let Hud { shield, lives, bombs, score, multiplier, dash, note } = *h;
+    let Hud { shield, lives, bombs, score, multiplier, dash, heat, overheated, tick, note } = *h;
     let bg = Style::default().bg(CHROME_BG);
     for x in area.left()..area.right() {
         put(buf, x, area.y, " ", bg);
@@ -201,7 +205,24 @@ pub fn hud(buf: &mut Buffer, area: Rect, h: &Hud) {
         let fg = if i < lit { palette::ramp(&palette::SIGNAL[1..], i as f32 / 9.0) } else { TRACE };
         x = put(buf, x, area.y, if i < lit { "▰" } else { "▱" }, bg.fg(fg));
     }
-    x = put(buf, x + 3, area.y, "LIVES ", bg.fg(DIM));
+    // HEAT fills cool to hot as the gun fires and drains as it cools;
+    // overheated, it flashes red while the gun vents
+    let blink = overheated && (tick / 8).is_multiple_of(2);
+    let label = if blink { bg.fg(palette::rgb((255, 70, 50))).add_modifier(Modifier::BOLD) } else { bg.fg(DIM) };
+    x = put(buf, x + 2, area.y, "HEAT ", label);
+    let segments = 8;
+    let lit = (heat.clamp(0.0, 1.0) * segments as f32).ceil() as usize;
+    for i in 0..segments {
+        let t = i as f32 / (segments - 1) as f32;
+        let hot = palette::lerp(palette::lerp((90, 210, 130), (255, 190, 60), (t * 2.0).min(1.0)), (255, 60, 40), (t * 2.0 - 1.0).max(0.0));
+        let fg = match () {
+            _ if i >= lit => TRACE,
+            _ if overheated => palette::rgb(if blink { (255, 70, 50) } else { (150, 40, 40) }),
+            _ => palette::rgb(hot),
+        };
+        x = put(buf, x, area.y, if i < lit { "▮" } else { "▯" }, bg.fg(fg));
+    }
+    x = put(buf, x + 2, area.y, "LIVES ", bg.fg(DIM));
     for _ in 0..lives {
         x = put(buf, x, area.y, "▶ ", bg.fg(palette::rgb(palette::SIGNAL[2])));
     }
@@ -282,7 +303,7 @@ pub fn summary(buf: &mut Buffer, area: Rect, title: &str, lines: &[(String, Stri
 pub const CONTROLS: [[&str; 3]; 7] = [
     ["fly", "arrows · ctrl+hjkl", "stick · d-pad"],
     ["fire", "space (hold)", "bottom button"],
-    ["type echoes and words", "a-z", ""],
+    ["type echoes, words, signals", "a-z", ""],
     ["drop the lock", "backspace", ""],
     ["smart bomb", "enter", "right button · LB"],
     ["dash", "tab", "left button · RB"],
