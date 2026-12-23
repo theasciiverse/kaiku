@@ -22,6 +22,10 @@ on:
       tag:
         description: "existing tag to build and release"
         required: true
+      macos_only:
+        description: "build only macOS, adding it to a release that has the rest"
+        type: boolean
+        default: false
 
 env:
   ID: kaiku
@@ -34,6 +38,7 @@ permissions:
 
 jobs:
   linux:
+    if: ${{ !inputs.macos_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -78,7 +83,9 @@ jobs:
       fail-fast: false
       matrix:
         target: [x86_64-apple-darwin, aarch64-apple-darwin]
-    runs-on: macos-15
+    # the Intel runners: the arm64 ones are often short of capacity and the
+    # jobs never start. An Intel Mac builds both targets.
+    runs-on: macos-15-intel
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -106,6 +113,7 @@ jobs:
           path: dist/*
 
   windows:
+    if: ${{ !inputs.macos_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -137,12 +145,22 @@ jobs:
 
   release:
     needs: [linux, macos, windows]
+    # macOS alone, or everything built
+    if: ${{ always() && needs.macos.result == 'success' && (inputs.macos_only || (needs.linux.result == 'success' && needs.windows.result == 'success')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      - name: Keep what is already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # builds already on the release stay, and stay in SHA256SUMS
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dist --pattern "$ID-*" --skip-existing || true
+          ls -l dist
 
       - name: Checksums
         working-directory: dist
